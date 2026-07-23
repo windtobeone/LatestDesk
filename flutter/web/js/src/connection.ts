@@ -678,6 +678,14 @@ export default class Connection {
   }
 
   handleVideoFrame(vf: message.VideoFrame) {
+    if ((window as any).isMonitorDisplayed === false) {
+      const n = (vf.vp9s?.frames.length || 0) + (vf.av1s?.frames.length || 0);
+      if (n > 0) {
+        this.sendVideoReceived();
+      }
+      return;
+    }
+
     if (this._videoTestSpeed[0] % 30 === 0) {
       console.log("FFI handleVideoFrame keys:", Object.keys(vf), "has vp9s:", !!vf.vp9s, "has av1s:", !!vf.av1s);
     }

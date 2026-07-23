@@ -218,6 +218,7 @@ import { GpuConnectionRenderer } from "./gpu-renderer";
       }
       
       (window as any).isMonitorFocused = msg.isFocused === '1';
+      (window as any).isMonitorDisplayed = msg.isDisplayed !== '0';
       
       // Inject pointer-events: none style on Flutter HtmlElementView / canvas to prevent Shadow DOM input trapping
       try {
@@ -247,6 +248,21 @@ import { GpuConnectionRenderer } from "./gpu-renderer";
       // 联动调用 Dart 回调函数触发组件更新
       if ((window as any).onFocusStateChanged) {
         (window as any).onFocusStateChanged((window as any).isMonitorFocused);
+      }
+    }
+
+    if (msg.type === 'SET_DISPLAY_STATE') {
+      console.log("[Monitor Bootstrap] SET_DISPLAY_STATE received:", msg.isDisplayed);
+      const wasDisplayed = (window as any).isMonitorDisplayed !== false;
+      const isDisplayed = msg.isDisplayed === '1';
+      (window as any).isMonitorDisplayed = isDisplayed;
+
+      if (!wasDisplayed && isDisplayed) {
+        const conn = (window as any).curConn;
+        if (conn && typeof conn.refreshVideo === 'function') {
+          console.log("[Monitor Bootstrap] Display state restored. Requesting out-of-band I-frame refresh.");
+          conn.refreshVideo();
+        }
       }
     }
 
