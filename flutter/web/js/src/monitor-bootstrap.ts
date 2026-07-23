@@ -249,6 +249,45 @@ import { GpuConnectionRenderer } from "./gpu-renderer";
         (window as any).onFocusStateChanged((window as any).isMonitorFocused);
       }
     }
+
+    // 3.3 运行态 QoS 限流信令处理 (🛑 防线二)
+    if (msg.type === 'SET_QOS') {
+      console.log("[Monitor Bootstrap] SET_QOS received:", msg);
+      
+      const updateConnQos = () => {
+        const conn = (window as any).curConn;
+        if (conn && typeof conn.setOption === 'function') {
+          if (msg.quality !== undefined) {
+            conn.setOption("image-quality", msg.quality);
+          }
+          if (msg.customQuality !== undefined) {
+            conn.setOption("custom_image_quality", String(msg.customQuality));
+          }
+          if (msg.fps !== undefined) {
+            conn.setOption("custom-fps", String(msg.fps));
+          }
+          if (typeof conn.setImageQuality === 'function') {
+            conn.setImageQuality(msg.quality || 'custom');
+            console.log(`[Monitor Bootstrap] Successfully updated connection QOS options to quality=${msg.quality}, fps=${msg.fps}`);
+          }
+        }
+      };
+
+      if ((window as any).curConn) {
+        updateConnQos();
+      } else {
+        let retryCount = 0;
+        const retryTimer = setInterval(() => {
+          retryCount++;
+          if ((window as any).curConn) {
+            updateConnQos();
+            clearInterval(retryTimer);
+          } else if (retryCount > 20) {
+            clearInterval(retryTimer);
+          }
+        }, 100);
+      }
+    }
   });
 
   // 4. 初次加载时先提取设备 ID 预置在 localStorage 中
