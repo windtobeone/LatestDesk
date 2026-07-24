@@ -166,6 +166,8 @@ class PeerSession {
   // WebCodecs 硬件加速解码管道
   private decoder: VideoDecoder | null = null;
   private currentCodec: string = "";
+  customFps: number = 30;
+  lastFrameTime: number = 0;
 
   constructor(peerId: string, host: string, password?: string, token?: string, licenseKey?: string) {
     this.peerId = peerId;
@@ -476,6 +478,14 @@ class PeerSession {
 
     this.decoder = new VideoDecoder({
       output: (videoFrame) => {
+        const now = Date.now();
+        const minInterval = 1000 / this.customFps;
+        if (now - this.lastFrameTime < minInterval) {
+          videoFrame.close(); // 🛡️ 丢弃帧以卸载主线程与 GPU
+          return;
+        }
+        this.lastFrameTime = now;
+
         createImageBitmap(videoFrame).then((imageBitmap) => {
           self.postMessage({
             type: "FRAME_DECODED",
@@ -597,6 +607,12 @@ self.onmessage = (event: MessageEvent) => {
     if (session) {
       const misc = message.Misc.fromPartial({ refresh_video: true });
       session.sendSecureMessage({ misc });
+    }
+  } else if (type === "SET_QOS_LIMIT") {
+    const session = activeSessions.get(peerId);
+    if (session) {
+      session.customFps = payload.customFps || 30;
+      console.log(`[Worker] Updated QoS limits for ${peerId}: customFps=${session.customFps}`);
     }
   }
 };
