@@ -316,10 +316,32 @@ import { GpuConnectionRenderer } from "./gpu-renderer";
             (window as any).curConn._rawPassword = msg.password;
           }
         }
-        if (typeof (window as any).onSwitchDevice === 'function') {
-          (window as any).onSwitchDevice(msg.deviceId, msg.password || '');
-        } else {
-          console.error("[Monitor Bootstrap] window.onSwitchDevice is not registered by Dart yet!");
+
+        // 1. 🔑 解除 Flutter 引擎挂起死锁
+        if (typeof (window as any).triggerFlutterInit === 'function') {
+          console.log("[Monitor Bootstrap] Unblocking suspended Flutter engine via triggerFlutterInit...");
+          (window as any).triggerFlutterInit();
+        }
+
+        // 2. ⚡ 触发 Dart 端热重连（若 Dart 未就绪，轮询等待其 init 完毕）
+        const invokeSwitch = () => {
+          if (typeof (window as any).onSwitchDevice === 'function') {
+            console.log("[Monitor Bootstrap] Invoking window.onSwitchDevice for:", msg.deviceId);
+            (window as any).onSwitchDevice(msg.deviceId, msg.password || '');
+            return true;
+          }
+          return false;
+        };
+
+        if (!invokeSwitch()) {
+          console.log("[Monitor Bootstrap] window.onSwitchDevice not ready yet, polling...");
+          let retries = 0;
+          const timer = setInterval(() => {
+            retries++;
+            if (invokeSwitch() || retries > 50) {
+              clearInterval(timer);
+            }
+          }, 100);
         }
       }
     }
