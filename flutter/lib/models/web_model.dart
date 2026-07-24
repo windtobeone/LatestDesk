@@ -8,6 +8,8 @@ import 'dart:html';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
 import 'package:flutter_hbb/common/widgets/login.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 
@@ -197,12 +199,22 @@ class PlatformFFI {
         closeConnection();
         await Future.delayed(const Duration(milliseconds: 250));
       }
-      if (globalKey.currentContext != null) {
+      BuildContext? ctx = globalKey.currentContext ?? Get.context;
+      int retries = 0;
+      while (ctx == null && retries < 20) {
+        await Future.delayed(const Duration(milliseconds: 100));
+        ctx = globalKey.currentContext ?? Get.context;
+        retries++;
+      }
+      if (ctx != null) {
+        debugPrint('[Dart Bridge] BuildContext acquired after $retries retries, connecting to $deviceId');
         connect(
-          globalKey.currentContext!,
+          ctx,
           deviceId,
           password: password,
         );
+      } else {
+        debugPrint('[Dart Bridge] Failed to acquire BuildContext for connect()');
       }
     });
     context.callMethod('init');
