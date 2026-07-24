@@ -310,6 +310,10 @@ import { GpuConnectionRenderer } from "./gpu-renderer";
       console.log("[Monitor Bootstrap] SWITCH_DEVICE received:", msg);
       if (msg.deviceId) {
         localStorage.setItem('remote-id', msg.deviceId);
+        if (msg.token) {
+          localStorage.setItem('access_token', msg.token);
+          sessionStorage.setItem('access_token', msg.token);
+        }
         if (msg.password) {
           sessionStorage.setItem('WASM_CONN_PASSWORD', msg.password);
           if ((window as any).curConn) {
