@@ -592,5 +592,11 @@ self.onmessage = (event: MessageEvent) => {
       session.close();
       activeSessions.delete(peerId);
     }
+  } else if (type === "REFRESH_VIDEO") {
+    const session = activeSessions.get(peerId);
+    if (session) {
+      const misc = message.Misc.fromPartial({ refresh_video: true });
+      session.sendSecureMessage({ misc });
+    }
   }
 };
