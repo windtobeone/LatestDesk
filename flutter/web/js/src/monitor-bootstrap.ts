@@ -304,6 +304,22 @@ import { GpuConnectionRenderer } from "./gpu-renderer";
         }, 100);
       }
     }
+
+    // 3.4 跨屏热重连信令处理 (⚡ 0ms 点火重连)
+    if (msg.type === 'SWITCH_DEVICE') {
+      console.log("[Monitor Bootstrap] SWITCH_DEVICE received:", msg);
+      if (msg.deviceId) {
+        localStorage.setItem('remote-id', msg.deviceId);
+        if (msg.password) {
+          sessionStorage.setItem('WASM_CONN_PASSWORD', msg.password);
+        }
+        if (typeof (window as any).onSwitchDevice === 'function') {
+          (window as any).onSwitchDevice(msg.deviceId, msg.password || '');
+        } else {
+          console.error("[Monitor Bootstrap] window.onSwitchDevice is not registered by Dart yet!");
+        }
+      }
+    }
   });
 
   // 4. 初次加载时先提取设备 ID 预置在 localStorage 中
