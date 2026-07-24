@@ -366,6 +366,9 @@ window.setByName = (name, value, value2) => {
         } else {
           conn = newConn();
           conn._id = info.id;
+          if (info.password) {
+            conn._rawPassword = info.password;
+          }
           const isTerminalAdmin = localStorage.getItem('envvar:IS_TERMINAL_ADMIN') === 'Y';
           if (isTerminalAdmin) {
             conn.isTerminalAdmin = true;
@@ -391,6 +394,9 @@ window.setByName = (name, value, value2) => {
         console.log("[WSS Terminal] session_add_sync called value:", value);
         const conn = newConn();
         conn._id = info.id;
+        if (info.password) {
+          conn._rawPassword = info.password;
+        }
         const isTerminalAdmin = localStorage.getItem('envvar:IS_TERMINAL_ADMIN') === 'Y';
         if (isTerminalAdmin) {
           conn.isTerminalAdmin = true;

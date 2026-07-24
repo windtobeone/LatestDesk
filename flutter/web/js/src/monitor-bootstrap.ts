@@ -312,6 +312,9 @@ import { GpuConnectionRenderer } from "./gpu-renderer";
         localStorage.setItem('remote-id', msg.deviceId);
         if (msg.password) {
           sessionStorage.setItem('WASM_CONN_PASSWORD', msg.password);
+          if ((window as any).curConn) {
+            (window as any).curConn._rawPassword = msg.password;
+          }
         }
         if (typeof (window as any).onSwitchDevice === 'function') {
           (window as any).onSwitchDevice(msg.deviceId, msg.password || '');
