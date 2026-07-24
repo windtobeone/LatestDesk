@@ -314,6 +314,10 @@ import { GpuConnectionRenderer } from "./gpu-renderer";
           localStorage.setItem('access_token', msg.token);
           sessionStorage.setItem('access_token', msg.token);
         }
+        if (msg.key) {
+          localStorage.setItem('key', msg.key);
+          sessionStorage.setItem('key', msg.key);
+        }
         if (msg.password) {
           sessionStorage.setItem('WASM_CONN_PASSWORD', msg.password);
           if ((window as any).curConn) {
