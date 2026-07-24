@@ -346,7 +346,7 @@ import { GpuConnectionRenderer } from "./gpu-renderer";
           let retries = 0;
           const timer = setInterval(() => {
             retries++;
-            if (invokeSwitch() || retries > 50) {
+            if (invokeSwitch() || retries > 100) {
               clearInterval(timer);
             }
           }, 100);

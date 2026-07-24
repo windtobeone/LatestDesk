@@ -201,7 +201,7 @@ class PlatformFFI {
       }
       BuildContext? ctx = globalKey.currentContext ?? Get.context;
       int retries = 0;
-      while (ctx == null && retries < 20) {
+      while (ctx == null && retries < 100) {
         await Future.delayed(const Duration(milliseconds: 100));
         ctx = globalKey.currentContext ?? Get.context;
         retries++;
