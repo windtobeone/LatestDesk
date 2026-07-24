@@ -1,0 +1,596 @@
+// pipeline-worker.ts
+// 🎯 大屏监看端 (Web-Monitor) 专属高性能后台 Web Worker 管道 (WebCodecs GPU 硬件解码版)
+import * as message from "./message";
+import * as rendezvous from "./rendezvous";
+import * as sha256 from "fast-sha256";
+import _sodium from "libsodium-wrappers";
+
+let sodium: any = null;
+
+async function initSodium() {
+  if (!sodium) {
+    await _sodium.ready;
+    sodium = _sodium;
+  }
+}
+
+function decodeBase64(str: string): Uint8Array {
+  return sodium.from_base64(str, sodium.base64_variants.ORIGINAL);
+}
+
+function verify(signed: Uint8Array, pk: Uint8Array): Uint8Array {
+  return sodium.crypto_sign_open(signed, pk);
+}
+
+function genBoxKeyPair(): [Uint8Array, Uint8Array] {
+  const pair = sodium.crypto_box_keypair();
+  return [pair.privateKey, pair.publicKey];
+}
+
+function genSecretKey(): Uint8Array {
+  return sodium.crypto_secretbox_keygen();
+}
+
+function seal(unsigned: Uint8Array, theirPk: Uint8Array, ourSk: Uint8Array): Uint8Array {
+  const nonce = Uint8Array.from(Array(24).fill(0));
+  return sodium.crypto_box_easy(unsigned, nonce, theirPk, ourSk);
+}
+
+function makeOnce(value: number): Uint8Array {
+  const byteArray = Array(24).fill(0);
+  let val = value;
+  for (let index = 0; index < byteArray.length && val > 0; index++) {
+    const byte = val & 0xff;
+    byteArray[index] = byte;
+    val = (val - byte) / 256;
+  }
+  return Uint8Array.from(byteArray);
+}
+
+// @ts-ignore
+function encrypt(unsigned: Uint8Array, nonce: number, key: Uint8Array): Uint8Array {
+  return sodium.crypto_secretbox_easy(unsigned, makeOnce(nonce), key);
+}
+
+function decrypt(signed: Uint8Array, nonce: number, key: Uint8Array): Uint8Array {
+  return sodium.crypto_secretbox_open_easy(signed, makeOnce(nonce), key);
+}
+
+function hash(datas: (string | Uint8Array)[]): Uint8Array {
+  const hasher = new sha256.Hash();
+  datas.forEach((data) => {
+    if (typeof data === "string") {
+      data = new TextEncoder().encode(data);
+    }
+    hasher.update(data);
+  });
+  return hasher.digest();
+}
+
+/**
+ * 🔍 无状态 Annex-B NALU / VP9 头部比特流特征解析器
+ */
+class BitstreamParser {
+  public static parseH264Sps(nalu: Uint8Array): string {
+    const len = nalu.length;
+    let i = 0;
+
+    // 扫描 Annex-B 起始码 (0x000001 或 0x00000001)
+    while (i < len - 4) {
+      let matched = false;
+      let offset = 0;
+      if (nalu[i] === 0 && nalu[i+1] === 0 && nalu[i+2] === 1) {
+        matched = true;
+        offset = i + 3;
+      } else if (nalu[i] === 0 && nalu[i+1] === 0 && nalu[i+2] === 0 && nalu[i+3] === 1) {
+        matched = true;
+        offset = i + 4;
+      }
+
+      if (matched && offset < len) {
+        const naluType = nalu[offset] & 0x1F;
+        if (naluType === 7) { // SPS (Sequence Parameter Set) 命中！
+          const spsOffset = offset + 1;
+          if (spsOffset + 3 <= len) {
+            const profileIdc = nalu[spsOffset];
+            const constraintSetFlags = nalu[spsOffset + 1];
+            const levelIdc = nalu[spsOffset + 2];
+
+            return 'avc1.' + 
+              profileIdc.toString(16).padStart(2, '0') +
+              constraintSetFlags.toString(16).padStart(2, '0') +
+              levelIdc.toString(16).padStart(2, '0');
+          }
+        }
+      }
+      i++;
+    }
+    return 'avc1.4d401f'; // fallback (Main Profile, Level 3.1)
+  }
+
+  public static parseVp9Profile(frame: Uint8Array): string {
+    if (frame.length < 3) return 'vp09.00.10.08';
+    
+    // VP9 关键帧首字节头判定
+    const frameType = frame[0] & 0x01; // 0: Keyframe, 1: Delta frame
+    if (frameType === 0) {
+      const profileBit0 = (frame[0] >> 1) & 0x01;
+      const profileBit1 = (frame[0] >> 2) & 0x01;
+      const profile = (profileBit1 << 1) | profileBit0;
+
+      if (profile === 2) {
+        return 'vp09.02.10.10'; // 10-bit YUV 4:2:0 硬件加速描述
+      }
+    }
+    return 'vp09.00.10.08'; // Profile 0 (8-bit YUV 4:2:0)
+  }
+}
+
+const PORT = 21116;
+const SCHEMA = "ws://";
+
+function getrUriFromRs(
+  uri: string,
+  isRelay: boolean = false,
+  roffset: number = 0
+): string {
+  uri = uri.replace(/^(https?|wss?):\/\//i, "");
+  if (uri.indexOf(":") > 0) {
+    const tmp = uri.split(":");
+    const port = parseInt(tmp[1]);
+    uri = tmp[0] + ":" + (port + (isRelay ? roffset || 3 : 2));
+  } else {
+    uri += ":" + (PORT + (isRelay ? 3 : 2));
+  }
+  return SCHEMA + uri;
+}
+
+class PeerSession {
+  peerId: string;
+  host: string;
+  password?: string;
+  token?: string;
+  licenseKey?: string;
+
+  ws: WebSocket | null = null;
+  secretKey: Uint8Array | null = null;
+  writeNonce: number = 0;
+  readNonce: number = 0;
+  heartbeatInterval: any = null;
+
+  isClosed: boolean = false;
+  isKeyframeReceived: boolean = false;
+  private messageQueue: any[] = [];
+  private onMessageResolver: (() => void) | null = null;
+
+  // WebCodecs 硬件加速解码管道
+  private decoder: VideoDecoder | null = null;
+  private currentCodec: string = "";
+
+  constructor(peerId: string, host: string, password?: string, token?: string, licenseKey?: string) {
+    this.peerId = peerId;
+    this.host = host;
+    this.password = password;
+    this.token = token;
+    this.licenseKey = licenseKey;
+  }
+
+  async start() {
+    try {
+      console.log(`[Worker Session] Connecting to rendezvous for ${this.peerId} at ${this.host}`);
+      await initSodium();
+
+      const rUri = getrUriFromRs(this.host, false);
+      const wsRendezvous = new WebSocket(rUri);
+      wsRendezvous.binaryType = "arraybuffer";
+
+      const punchHoleRes = await new Promise<rendezvous.RendezvousMessage>((resolve, reject) => {
+        wsRendezvous.onopen = () => {
+          const punch_hole_request = rendezvous.PunchHoleRequest.fromPartial({
+            id: this.peerId,
+            licence_key: this.licenseKey || undefined,
+            conn_type: 0,
+            nat_type: rendezvous.NatType.SYMMETRIC,
+            token: this.token || undefined,
+          });
+          const data = rendezvous.RendezvousMessage.encode({ punch_hole_request }).finish();
+          wsRendezvous.send(data);
+        };
+        wsRendezvous.onmessage = (event) => {
+          try {
+            const msg = rendezvous.RendezvousMessage.decode(new Uint8Array(event.data));
+            resolve(msg);
+          } catch (e) {
+            reject(e);
+          }
+        };
+        wsRendezvous.onerror = (e) => reject(e);
+        wsRendezvous.onclose = () => reject(new Error("Rendezvous closed early"));
+      });
+
+      wsRendezvous.close();
+
+      const rr = punchHoleRes.relay_response;
+      const phr = punchHoleRes.punch_hole_response;
+
+      if (phr && phr.failure) {
+        throw new Error(`PunchHole failure: ${phr.failure}`);
+      }
+
+      if (!rr) {
+        throw new Error("No relay response received");
+      }
+
+      const relayServer = rr.relay_server;
+      const relayUri = relayServer ? getrUriFromRs(relayServer, true, 2) : getrUriFromRs(this.host, true, 2);
+
+      console.log(`[Worker Session] Connecting to relay server: ${relayUri} for ${this.peerId}`);
+      this.ws = new WebSocket(relayUri);
+      this.ws.binaryType = "arraybuffer";
+
+      await new Promise<void>((resolve, reject) => {
+        this.ws!.onopen = () => resolve();
+        this.ws!.onerror = (e) => reject(e);
+        this.ws!.onclose = () => reject(new Error("Relay closed early"));
+      });
+
+      this.ws.onerror = (e) => this.handleError(e);
+      this.ws.onclose = () => this.handleClose();
+
+      // 🛡️ 启动每 10 秒主动发送的延迟/存活心跳测试，防止中继连接由于空闲超时被关闭
+      this.heartbeatInterval = setInterval(() => {
+        if (this.isClosed || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+          clearInterval(this.heartbeatInterval);
+          this.heartbeatInterval = null;
+          return;
+        }
+        const test_delay = message.TestDelay.fromPartial({
+          from_client: true,
+          timestamp: Date.now()
+        });
+        this.sendSecureMessage({ test_delay });
+      }, 10000);
+
+      this.ws.onmessage = (event) => {
+        let bytes = new Uint8Array(event.data);
+        if (this.secretKey) {
+          this.readNonce += 1;
+          bytes = decrypt(bytes, this.readNonce, this.secretKey);
+        }
+        try {
+          const msg = message.Message.decode(bytes);
+          
+          const keys = Object.keys(msg).filter(k => (msg as any)[k] !== undefined);
+          const msgType = keys.join(",") || "empty";
+          self.postMessage({ type: "DEBUG_LOG", deviceId: this.peerId, text: `[Worker] Recv msg: ${msgType}, readNonce: ${this.readNonce}` });
+
+          this.messageQueue.push(msg);
+          if (this.onMessageResolver) {
+            this.onMessageResolver();
+            this.onMessageResolver = null;
+          }
+        } catch (e: any) {
+          console.error(`[Worker Session] Decode error for ${this.peerId}:`, e);
+          self.postMessage({ type: "DEBUG_LOG", deviceId: this.peerId, text: `[Worker] Decode error: ${e.toString()}` });
+        }
+      };
+
+      const request_relay = rendezvous.RequestRelay.fromPartial({
+        licence_key: this.licenseKey || undefined,
+        uuid: rr.uuid,
+        conn_type: 0,
+      });
+      const reqBytes = rendezvous.RendezvousMessage.encode({ request_relay }).finish();
+      this.ws.send(reqBytes);
+
+      // Perform secure handshake
+      await this.secureHandshake(rr.pk);
+
+      // Authenticate
+      await this.authenticate();
+
+      // Main message loops
+      await this.runLoop();
+
+    } catch (e: any) {
+      console.error(`[Worker Session] Connection failed for ${this.peerId}:`, e);
+      const errStr = e.toString() + (e.stack ? "\n" + e.stack : "");
+      self.postMessage({ type: "WASM_DISCONNECTED", deviceId: this.peerId, error: errStr });
+    }
+  }
+
+  private async secureHandshake(pk: Uint8Array | undefined) {
+    if (pk) {
+      try {
+        const key = this.licenseKey || "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=";
+        pk = verify(pk, decodeBase64(key));
+        if (pk) {
+          const idpk = message.IdPk.decode(pk);
+          if (idpk.id === this.peerId) {
+            pk = idpk.pk;
+          }
+        }
+        if (pk?.length !== 32) {
+          pk = undefined;
+        }
+      } catch (e) {
+        console.error(`[Worker Secure] PK verify failed:`, e);
+        pk = undefined;
+      }
+    }
+
+    if (!pk) {
+      const public_key = message.PublicKey.fromPartial({});
+      const data = message.Message.encode({ public_key }).finish();
+      this.ws!.send(data);
+      return;
+    }
+
+    const firstMsg = await this.nextMessage();
+    const signedId = firstMsg?.signed_id;
+    if (!signedId) {
+      throw new Error("Handshake failed: missing signed_id");
+    }
+
+    const verifiedId = verify(signedId.id, pk);
+    const idpk = message.IdPk.decode(verifiedId);
+    if (idpk.id !== this.peerId) {
+      throw new Error("Handshake failed: sign peer id mismatch");
+    }
+
+    const theirPk = idpk.pk;
+    const [mySk, myPk] = genBoxKeyPair();
+    const secretKey = genSecretKey();
+    const symmetric_value = seal(secretKey, theirPk, mySk);
+
+    const public_key = message.PublicKey.fromPartial({
+      asymmetric_value: myPk,
+      symmetric_value,
+    });
+    const pubBytes = message.Message.encode({ public_key }).finish();
+    this.ws!.send(pubBytes);
+
+    this.secretKey = secretKey;
+    this.writeNonce = 0;
+    this.readNonce = 0;
+    console.log(`[Worker Secure] Secure connection established for ${this.peerId}`);
+  }
+
+  private async authenticate() {
+    const msg = await this.nextMessage();
+    const hashMsg = msg?.hash;
+    if (!hashMsg) {
+      throw new Error("Auth failed: missing challenge hash");
+    }
+
+    const salt = hashMsg.salt;
+    const challenge = hashMsg.challenge;
+    let p = hash([this.password || "", salt]);
+    p = hash([p, challenge]);
+
+    const login_request = message.LoginRequest.fromPartial({
+      username: this.peerId,
+      my_id: "web",
+      my_name: "web",
+      password: p,
+      video_ack_required: true,
+    });
+
+    this.sendSecureMessage({ login_request });
+
+    const response = await this.nextMessage();
+    const lr = response?.login_response;
+    if (lr && lr.error) {
+      throw new Error(`Login failed: ${lr.error}`);
+    }
+
+    console.log(`[Worker Auth] Successfully logged into ${this.peerId}`);
+    self.postMessage({ type: "WASM_CONNECTED", deviceId: this.peerId });
+  }
+
+  private async runLoop() {
+    while (!this.isClosed) {
+      const msg = await this.nextMessage();
+      if (!msg) continue;
+
+      if (msg.video_frame) {
+        const vf = msg.video_frame;
+        let encodedFrames = null;
+        let codec = "";
+
+        if (vf.vp9s) {
+          encodedFrames = vf.vp9s.frames;
+          codec = "vp9";
+        } else if (vf.h264s) {
+          encodedFrames = vf.h264s.frames;
+          codec = "h264";
+        } else if (vf.av1s) {
+          encodedFrames = vf.av1s.frames;
+          codec = "av1";
+        }
+
+        if (encodedFrames && encodedFrames.length > 0) {
+          // Send video acknowledgment to host
+          const misc = message.Misc.fromPartial({ video_received: true });
+          this.sendSecureMessage({ misc });
+
+          for (const encFrame of encodedFrames) {
+            this.decodeFrame(encFrame.data, encFrame.key, Number(encFrame.pts), codec);
+          }
+        }
+      } else if (msg.test_delay) {
+        const test_delay = msg.test_delay;
+        if (!test_delay.from_client) {
+          this.sendSecureMessage({ test_delay });
+        }
+      }
+    }
+  }
+
+  private decodeFrame(data: Uint8Array, isKey: boolean, pts: number, codec: string) {
+    // 丢包静默期机制：强行过滤首包非关键帧，防止绿屏马赛克
+    if (!this.isKeyframeReceived && !isKey) {
+      return;
+    }
+    this.isKeyframeReceived = true;
+
+    if (!this.decoder || this.currentCodec !== codec) {
+      this.initDecoder(data, codec);
+    }
+
+    if (this.decoder && this.decoder.state === "configured") {
+      try {
+        const chunk = new EncodedVideoChunk({
+          type: isKey ? 'key' : 'delta',
+          timestamp: pts,
+          data: data
+        });
+        this.decoder.decode(chunk);
+      } catch (e) {
+        console.error(`[Worker Decoder] Decode error for ${this.peerId}:`, e);
+      }
+    }
+  }
+
+  private initDecoder(sample: Uint8Array, codec: string) {
+    if (this.decoder) {
+      try {
+        this.decoder.close();
+      } catch (e) {}
+    }
+
+    let codecString = "";
+    if (codec === "h264") {
+      codecString = BitstreamParser.parseH264Sps(sample);
+    } else if (codec === "vp9") {
+      codecString = BitstreamParser.parseVp9Profile(sample);
+    } else if (codec === "av1") {
+      codecString = "av01.0.04M.08";
+    } else {
+      console.error(`[Worker Decoder] Unsupported codec: ${codec}`);
+      return;
+    }
+
+    console.log(`[Worker Decoder] Configuring WebCodecs decoder for ${this.peerId} with ${codecString}`);
+    this.currentCodec = codec;
+
+    this.decoder = new VideoDecoder({
+      output: (videoFrame) => {
+        createImageBitmap(videoFrame).then((imageBitmap) => {
+          self.postMessage({
+            type: "FRAME_DECODED",
+            deviceId: this.peerId,
+            imageBitmap
+          }, [imageBitmap]); // 🔑 显存句柄零拷贝所有权转移
+          videoFrame.close(); // 🛡️ 释放 GPU VRAM
+        }).catch((err) => {
+          console.error(`[Worker Decoder] createImageBitmap error for ${this.peerId}:`, err);
+          this.close(`createImageBitmap error: ${err.toString()}`);
+        });
+      },
+      error: (e) => {
+        console.error(`[Worker Decoder] VideoDecoder error for ${this.peerId}:`, e);
+        this.close(`VideoDecoder error: ${e.toString()}`);
+      }
+    });
+
+    this.decoder.configure({
+      codec: codecString,
+      optimizeForLatency: true
+    });
+  }
+
+  sendSecureMessage(json: message.DeepPartial<message.Message>) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    let data = message.Message.encode(message.Message.fromPartial(json)).finish();
+    if (this.secretKey) {
+      this.writeNonce += 1;
+      data = encrypt(data, this.writeNonce, this.secretKey);
+    }
+    this.ws.send(data);
+  }
+
+  private async nextMessage(): Promise<message.Message> {
+    if (this.messageQueue.length > 0) {
+      return this.messageQueue.shift();
+    }
+    await new Promise<void>((resolve) => {
+      this.onMessageResolver = resolve;
+    });
+    return this.messageQueue.shift();
+  }
+
+  private handleError(e: any) {
+    console.error(`[Worker Session] Connection error for ${this.peerId}:`, e);
+    this.close();
+  }
+
+  private handleClose() {
+    console.log(`[Worker Session] Connection closed for ${this.peerId}`);
+    this.close();
+  }
+
+  close(reason?: string) {
+    if (this.isClosed) return;
+    this.isClosed = true;
+    if (this.heartbeatInterval) {
+      clearInterval(this.heartbeatInterval);
+      this.heartbeatInterval = null;
+    }
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch (e) {}
+    }
+    if (this.decoder) {
+      try {
+        this.decoder.close();
+      } catch (e) {}
+    }
+    self.postMessage({ type: "WASM_DISCONNECTED", deviceId: this.peerId, error: reason });
+  }
+}
+
+const activeSessions = new Map<string, PeerSession>();
+
+self.onmessage = (event: MessageEvent) => {
+  const { type, peerId, payload } = event.data;
+
+  if (type === "CONNECT_PEER") {
+    const existing = activeSessions.get(peerId);
+    if (existing) {
+      const isCredentialIdentical =
+        existing.host === payload.host &&
+        existing.password === payload.password &&
+        existing.token === payload.token &&
+        existing.licenseKey === payload.licenseKey;
+
+      const isDowngrade = !payload.password && existing.password;
+
+      if ((isCredentialIdentical || isDowngrade) && !existing.isClosed) {
+        self.postMessage({ 
+          type: "DEBUG_LOG", 
+          deviceId: peerId, 
+          text: `[Worker] CONNECT_PEER ignored for ${peerId} (session already running, downgrade/duplicate prevented)` 
+        });
+        return;
+      }
+      existing.close();
+    }
+    const session = new PeerSession(
+      peerId,
+      payload.host,
+      payload.password,
+      payload.token,
+      payload.licenseKey
+    );
+    activeSessions.set(peerId, session);
+    session.start();
+  } else if (type === "DISCONNECT_PEER") {
+    const session = activeSessions.get(peerId);
+    if (session) {
+      session.close();
+      activeSessions.delete(peerId);
+    }
+  }
+};

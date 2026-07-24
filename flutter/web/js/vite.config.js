@@ -13,7 +13,8 @@ export default defineConfig({
         rollupOptions: {
             input: {
                 index: path.resolve(__dirname, 'index.html'),
-                'monitor-bootstrap': path.resolve(__dirname, 'src/monitor-bootstrap.ts')
+                'monitor-bootstrap': path.resolve(__dirname, 'src/monitor-bootstrap.ts'),
+                'pipeline-worker': path.resolve(__dirname, 'src/pipeline-worker.ts')
             },
             treeshake: false,
             output: {
