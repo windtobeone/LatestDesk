@@ -176,12 +176,26 @@ class PlatformFFI {
       gFFI.dialogManager.dismissAll();
       closeConnection();
     };
-    context['onSwitchDevice'] = allowInterop((String deviceId, String password) async {
-      debugPrint('[Dart Bridge] onSwitchDevice invoked for $deviceId');
+    context['onCloseControlSession'] = allowInterop(() {
+      debugPrint('[Dart Bridge] onCloseControlSession invoked');
       if (!stateGlobal.isInMainPage) {
         gFFI.dialogManager.dismissAll();
         closeConnection();
-        await Future.delayed(const Duration(milliseconds: 100));
+      }
+    });
+    context['onSwitchDevice'] = allowInterop((String deviceId, String password) async {
+      debugPrint('[Dart Bridge] onSwitchDevice invoked for $deviceId');
+      if (deviceId.isEmpty) {
+        if (!stateGlobal.isInMainPage) {
+          gFFI.dialogManager.dismissAll();
+          closeConnection();
+        }
+        return;
+      }
+      if (!stateGlobal.isInMainPage) {
+        gFFI.dialogManager.dismissAll();
+        closeConnection();
+        await Future.delayed(const Duration(milliseconds: 250));
       }
       if (globalKey.currentContext != null) {
         connect(

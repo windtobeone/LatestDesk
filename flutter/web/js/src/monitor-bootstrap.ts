@@ -353,6 +353,16 @@ import { GpuConnectionRenderer } from "./gpu-renderer";
         }
       }
     }
+
+    // 3.5 主动退轨关链信令处理 (🧹 清理僵尸会话)
+    if (msg.type === 'CLOSE_CONTROL_SESSION') {
+      console.log("[Monitor Bootstrap] CLOSE_CONTROL_SESSION received, closing active control session...");
+      if (typeof (window as any).onCloseControlSession === 'function') {
+        (window as any).onCloseControlSession();
+      } else if (typeof (window as any).onSwitchDevice === 'function') {
+        (window as any).onSwitchDevice('', '');
+      }
+    }
   });
 
   // 4. 初次加载时先提取设备 ID 预置在 localStorage 中
