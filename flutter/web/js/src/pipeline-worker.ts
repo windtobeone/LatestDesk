@@ -840,14 +840,35 @@ self.onmessage = (event: MessageEvent) => {
           });
           session.sendSecureMessage({ key_event });
         } else if (key && key.length === 1) {
-          // ⚡ 1:1 官方对齐：单字符按键只在 KeyDown (isDown = true) 时下发 unicode，KeyUp 时物理拦截以防重复打字 ('55')
+          // ⚡ 1:1 官方对齐：单字符按键只在 KeyDown (isDown = true) 时下发，KeyUp 时物理拦截以防重复打字 ('55')
           if (!isDown) return;
-          const key_event = message.KeyEvent.fromPartial({
-            down: true,
-            unicode: key.charCodeAt(0),
-            modifiers,
-          });
-          session.sendSecureMessage({ key_event });
+
+          // ⚡ 1:1 Win32 物理对齐：当存在 Win/Ctrl/Alt 修饰键时，物理发 chr (VK 码) 以便 Win32 响应系统热键 (Win+R, Win+E, Win+D)
+          const hasModifier = modifiers.length > 0;
+          if (hasModifier && code && code.startsWith('Key')) {
+            const vkCode = code.substring(3).charCodeAt(0); // 'KeyR' -> 82 ('R' 的大写 ASCII 虚拟键码)
+            const key_event = message.KeyEvent.fromPartial({
+              down: true,
+              chr: vkCode,
+              modifiers,
+            });
+            session.sendSecureMessage({ key_event });
+          } else if (hasModifier && code && code.startsWith('Digit')) {
+            const vkCode = code.substring(5).charCodeAt(0); // 'Digit1' -> 49 ('1' 的 ASCII 虚拟键码)
+            const key_event = message.KeyEvent.fromPartial({
+              down: true,
+              chr: vkCode,
+              modifiers,
+            });
+            session.sendSecureMessage({ key_event });
+          } else {
+            const key_event = message.KeyEvent.fromPartial({
+              down: true,
+              unicode: key.charCodeAt(0),
+              modifiers,
+            });
+            session.sendSecureMessage({ key_event });
+          }
         } else if (unicode !== undefined) {
           const key_event = message.KeyEvent.fromPartial({
             down: Boolean(isDown),
