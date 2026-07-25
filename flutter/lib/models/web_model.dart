@@ -198,24 +198,18 @@ class PlatformFFI {
         return;
       }
       if (!stateGlobal.isInMainPage) {
-        debugPrint('[Dart Bridge] In-place hot-swap requested for device $deviceId (Option A)');
+        debugPrint('[Dart Bridge] Force clearing Overlay stack for device $deviceId');
         gFFI.dialogManager.dismissAll();
         closeConnection();
         gFFI.inputModel.enterOrLeave(false);
         BuildContext? ctx = globalKey.currentContext ?? Get.context;
         if (ctx != null) {
-          Navigator.pushReplacement(
-            ctx,
-            MaterialPageRoute(
-              builder: (BuildContext context) => desktop_remote.RemotePage(
-                key: ValueKey(deviceId),
-                id: deviceId,
-                toolbarState: ToolbarState(),
-                password: password,
-              ),
-            ),
-          );
-          return;
+          try {
+            Navigator.popUntil(ctx, (route) => route.isFirst);
+          } catch (e) {
+            debugPrint('[Dart Bridge] popUntil error: $e');
+          }
+          stateGlobal.isInMainPage = true;
         }
       }
       BuildContext? ctx = globalKey.currentContext ?? Get.context;
