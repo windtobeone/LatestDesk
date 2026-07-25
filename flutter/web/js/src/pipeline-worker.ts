@@ -497,10 +497,13 @@ class PeerSession {
             deviceId: this.peerId,
             imageBitmap
           }, [imageBitmap]); // 🔑 显存句柄零拷贝所有权转移
-          videoFrame.close(); // 🛡️ 释放 GPU VRAM
         }).catch((err) => {
           console.error(`[Worker Decoder] createImageBitmap error for ${this.peerId}:`, err);
           this.close(`createImageBitmap error: ${err.toString()}`);
+        }).finally(() => {
+          try {
+            videoFrame.close(); // 🛡️ 强制 100% 释放 GPU VRAM
+          } catch (e) {}
         });
       },
       error: (e) => {
