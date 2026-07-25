@@ -297,7 +297,8 @@ class PeerSession {
     } catch (e: any) {
       console.error(`[Worker Session] Connection failed for ${this.peerId}:`, e);
       const errStr = e.toString() + (e.stack ? "\n" + e.stack : "");
-      self.postMessage({ type: "WASM_DISCONNECTED", deviceId: this.peerId, error: errStr });
+      this.close(errStr);
+      activeSessions.delete(this.peerId);
     }
   }
 
@@ -569,23 +570,28 @@ self.onmessage = (event: MessageEvent) => {
   if (type === "CONNECT_PEER") {
     const existing = activeSessions.get(peerId);
     if (existing) {
-      const isCredentialIdentical =
-        existing.host === payload.host &&
-        existing.password === payload.password &&
-        existing.token === payload.token &&
-        existing.licenseKey === payload.licenseKey;
+      if (existing.isClosed) {
+        activeSessions.delete(peerId);
+      } else {
+        const isCredentialIdentical =
+          existing.host === payload.host &&
+          existing.password === payload.password &&
+          existing.token === payload.token &&
+          existing.licenseKey === payload.licenseKey;
 
-      const isDowngrade = !payload.password && existing.password;
+        const isDowngrade = !payload.password && existing.password;
 
-      if ((isCredentialIdentical || isDowngrade) && !existing.isClosed) {
-        self.postMessage({ 
-          type: "DEBUG_LOG", 
-          deviceId: peerId, 
-          text: `[Worker] CONNECT_PEER ignored for ${peerId} (session already running, downgrade/duplicate prevented)` 
-        });
-        return;
+        if (isCredentialIdentical || isDowngrade) {
+          self.postMessage({ 
+            type: "DEBUG_LOG", 
+            deviceId: peerId, 
+            text: `[Worker] CONNECT_PEER ignored for ${peerId} (session already running, downgrade/duplicate prevented)` 
+          });
+          return;
+        }
+        existing.close();
+        activeSessions.delete(peerId);
       }
-      existing.close();
     }
     const session = new PeerSession(
       peerId,
