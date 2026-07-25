@@ -370,7 +370,6 @@ class _RemotePageState extends State<RemotePage>
       password: password,
       forceRelay: widget.forceRelay,
     );
-    _ffi.dialogManager.showLoading(translate('Connecting...'), onCancel: closeConnection);
   }
 
   @override
