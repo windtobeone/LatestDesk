@@ -808,7 +808,19 @@ self.onmessage = (event: MessageEvent) => {
     const session = activeSessions.get(peerId);
     if (session && !session.isClosed) {
       const { key, code, isDown, alt, ctrl, shift, command, unicode } = payload || {};
-      const modifiers = getMod(alt, ctrl, shift, command);
+
+      // ⚡ 1:1 官方 connection.ts 对齐：当按键本身就是修饰键时，modifiers 中自动清除同名修饰符，防止 Win32 判定为双重 Alt / Ctrl
+      let altMod = alt;
+      let ctrlMod = ctrl;
+      let shiftMod = shift;
+      let commandMod = command;
+
+      if (code === 'AltLeft' || code === 'AltRight' || key === 'Alt') altMod = false;
+      if (code === 'ControlLeft' || code === 'ControlRight' || key === 'Control') ctrlMod = false;
+      if (code === 'ShiftLeft' || code === 'ShiftRight' || key === 'Shift') shiftMod = false;
+      if (code === 'MetaLeft' || code === 'MetaRight' || key === 'Meta') commandMod = false;
+
+      const modifiers = getMod(altMod, ctrlMod, shiftMod, commandMod);
 
       if (key === 'Ctrl+Alt+Del') {
         const key_event = message.KeyEvent.fromPartial({
