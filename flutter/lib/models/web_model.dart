@@ -17,6 +17,9 @@ import 'package:flutter_hbb/web/bridge.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:uuid/uuid.dart';
 
+import 'package:flutter_hbb/desktop/pages/remote_page.dart' as desktop_remote;
+import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
+
 final List<StreamSubscription<MouseEvent>> mouseListeners = [];
 final List<StreamSubscription<KeyboardEvent>> keyListeners = [];
 
@@ -195,9 +198,24 @@ class PlatformFFI {
         return;
       }
       if (!stateGlobal.isInMainPage) {
+        debugPrint('[Dart Bridge] In-place hot-swap requested for device $deviceId');
         gFFI.dialogManager.dismissAll();
-        closeConnection();
-        await Future.delayed(const Duration(milliseconds: 250));
+        gFFI.inputModel.enterOrLeave(false);
+        BuildContext? ctx = globalKey.currentContext ?? Get.context;
+        if (ctx != null) {
+          Navigator.pushReplacement(
+            ctx,
+            MaterialPageRoute(
+              builder: (BuildContext context) => desktop_remote.RemotePage(
+                key: ValueKey(deviceId),
+                id: deviceId,
+                toolbarState: ToolbarState(),
+                password: password,
+              ),
+            ),
+          );
+          return;
+        }
       }
       BuildContext? ctx = globalKey.currentContext ?? Get.context;
       int retries = 0;
