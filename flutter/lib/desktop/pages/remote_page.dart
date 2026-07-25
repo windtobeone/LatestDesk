@@ -364,7 +364,7 @@ class _RemotePageState extends State<RemotePage>
     debugPrint('[RemotePage] In-place hot swapping session to $newDeviceId');
     _ffi.inputModel.enterOrLeave(false);
     _ffi.dialogManager.dismissAll();
-    _ffi.close();
+    _ffi.close(closeSession: true, preserveCanvasForHotSwap: true);
     _ffi.start(
       newDeviceId,
       password: password,

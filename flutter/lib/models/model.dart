@@ -3906,7 +3906,7 @@ class FFI {
   }
 
   /// Close the remote session.
-  Future<void> close({bool closeSession = true}) async {
+  Future<void> close({bool closeSession = true, bool preserveCanvasForHotSwap = false}) async {
     closed = true;
     chatModel.close();
     // Close all terminal models
@@ -3925,10 +3925,12 @@ class FFI {
           ffiModel.pi.currentDisplay);
     }
     imageModel.callbacksOnFirstImage.clear();
-    await imageModel.update(null);
+    if (!preserveCanvasForHotSwap) {
+      await imageModel.update(null);
+      canvasModel.clear();
+    }
     cursorModel.clear();
     ffiModel.clear();
-    canvasModel.clear();
     inputModel.resetModifiers();
     // Dispose relative mouse mode resources to ensure cursor is restored
     inputModel.disposeRelativeMouseMode();
