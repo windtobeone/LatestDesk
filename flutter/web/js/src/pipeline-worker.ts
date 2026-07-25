@@ -761,37 +761,23 @@ self.onmessage = (event: MessageEvent) => {
         });
         session.sendSecureMessage({ mouse_event: downMouse });
       } else if (action === 'up') {
-        let mask = 1; // 左键 Up (1)
-        if (button === 2) mask = 2; // 右键 Up (2)
-        else if (button === 1) mask = 4; // 中键 Up (4)
-
+        // ⚡ 1:1 物理对齐：按键弹起时物理下发 mask = 0 (Bit 0/1/2 置 0)，瞬间物理解除 Win32 按压锁死！
         const upMouse = message.MouseEvent.fromPartial({
-          mask,
-          x: targetX,
-          y: targetY,
-          modifiers,
-        });
-        session.sendSecureMessage({ mouse_event: upMouse });
-
-        // ⚡ 物理弹起后，跟发一个 mask=0 的还原移动报文，完全复位 Win32 按键状态机
-        const resetMouse = message.MouseEvent.fromPartial({
           mask: 0,
           x: targetX,
           y: targetY,
           modifiers,
         });
-        session.sendSecureMessage({ mouse_event: resetMouse });
+        session.sendSecureMessage({ mouse_event: upMouse });
       } else if (action === 'context') {
-        // ⚡ 1:1 官方对齐：右键上下文菜单事件触发 Right Down (mask=10) 紧跟 Right Up (mask=2) + Reset (mask=0)
+        // ⚡ 1:1 官方对齐：右键上下文菜单事件触发 Right Down (mask=10)，紧跟 Right Up (mask=0) 物理解除
         const moveMouse = message.MouseEvent.fromPartial({ mask: 0, x: targetX, y: targetY, modifiers });
         const rightDown = message.MouseEvent.fromPartial({ mask: 10, x: targetX, y: targetY, modifiers });
-        const rightUp = message.MouseEvent.fromPartial({ mask: 2, x: targetX, y: targetY, modifiers });
-        const resetMouse = message.MouseEvent.fromPartial({ mask: 0, x: targetX, y: targetY, modifiers });
+        const rightUp = message.MouseEvent.fromPartial({ mask: 0, x: targetX, y: targetY, modifiers });
 
         session.sendSecureMessage({ mouse_event: moveMouse });
         session.sendSecureMessage({ mouse_event: rightDown });
         session.sendSecureMessage({ mouse_event: rightUp });
-        session.sendSecureMessage({ mouse_event: resetMouse });
       } else if (action === 'wheel') {
         const mask = deltaY < 0 ? 32 : 64; // 滚轮上/下
         const wheelMouse = message.MouseEvent.fromPartial({
