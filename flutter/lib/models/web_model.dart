@@ -198,8 +198,9 @@ class PlatformFFI {
         return;
       }
       if (!stateGlobal.isInMainPage) {
-        debugPrint('[Dart Bridge] In-place hot-swap requested for device $deviceId');
+        debugPrint('[Dart Bridge] In-place hot-swap requested for device $deviceId (Option A)');
         gFFI.dialogManager.dismissAll();
+        closeConnection();
         gFFI.inputModel.enterOrLeave(false);
         BuildContext? ctx = globalKey.currentContext ?? Get.context;
         if (ctx != null) {
