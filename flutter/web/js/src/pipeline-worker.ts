@@ -726,21 +726,29 @@ self.onmessage = (event: MessageEvent) => {
       const targetY = Math.round(y || 0);
 
       if (action === 'move') {
-        // ⚡ 根据 e.buttons 动态区分是否在拖拽中移动：1 左键拖拽, 2 右键拖拽
-        let mask = 0;
-        if (buttons === 1) mask = 1;
-        else if (buttons === 2) mask = 2;
-        else if (buttons === 4) mask = 4;
-
         const mouse = message.MouseEvent.fromPartial({
-          mask,
+          mask: 0,
           x: targetX,
           y: targetY,
           modifiers,
         });
         session.sendSecureMessage({ mouse_event: mouse });
-      } else if (action === 'down') {
-        // ⚡ 1:1 官方逻辑：位置先行 (Position-First Move)，防止 Win32 拖拽框选卡死
+      } else if (action === 'down' || action === 'up') {
+        // ⚡ 1:1 官方 globals.js 物理掩码计算规则：
+        // down 基础值 = 1, up 基础值 = 2
+        // left 位移 (1 << 3) = 8  => left down = 9, left up = 10
+        // right 位移 (2 << 3) = 16 => right down = 17, right up = 18
+        // wheel 位移 (4 << 3) = 32 => wheel down = 33, wheel up = 34
+        let mask = action === 'down' ? 1 : 2;
+        if (button === 2) {
+          mask |= (2 << 3); // 17 (Right Down) / 18 (Right Up)
+        } else if (button === 1) {
+          mask |= (4 << 3); // 33 (Middle Down) / 34 (Middle Up)
+        } else {
+          mask |= (1 << 3); // 9 (Left Down) / 10 (Left Up)
+        }
+
+        // 位置先行 (Position-First Move)
         const moveMouse = message.MouseEvent.fromPartial({
           mask: 0,
           x: targetX,
@@ -749,35 +757,36 @@ self.onmessage = (event: MessageEvent) => {
         });
         session.sendSecureMessage({ mouse_event: moveMouse });
 
-        let mask = 9; // 左键 Down (9)
-        if (button === 2) mask = 10; // 右键 Down (10)
-        else if (button === 1) mask = 17; // 中键 Down (17)
-
-        const downMouse = message.MouseEvent.fromPartial({
+        // 派发官方标准按键掩码
+        const btnMouse = message.MouseEvent.fromPartial({
           mask,
           x: targetX,
           y: targetY,
           modifiers,
         });
-        session.sendSecureMessage({ mouse_event: downMouse });
-      } else if (action === 'up') {
-        // ⚡ 1:1 物理对齐：按键弹起时物理下发 mask = 0 (Bit 0/1/2 置 0)，瞬间物理解除 Win32 按压锁死！
-        const upMouse = message.MouseEvent.fromPartial({
-          mask: 0,
-          x: targetX,
-          y: targetY,
-          modifiers,
-        });
-        session.sendSecureMessage({ mouse_event: upMouse });
+        session.sendSecureMessage({ mouse_event: btnMouse });
+
+        // 如果是 Up 弹起，紧跟一个 mask=0 的全量归零发包，确保状态机绝对干净
+        if (action === 'up') {
+          const resetMouse = message.MouseEvent.fromPartial({
+            mask: 0,
+            x: targetX,
+            y: targetY,
+            modifiers,
+          });
+          session.sendSecureMessage({ mouse_event: resetMouse });
+        }
       } else if (action === 'context') {
-        // ⚡ 1:1 官方对齐：右键上下文菜单事件触发 Right Down (mask=10)，紧跟 Right Up (mask=0) 物理解除
+        // ⚡ 1:1 官方对齐：右键上下文菜单事件：Right Down (17) 紧跟 Right Up (18) + Reset (0)
         const moveMouse = message.MouseEvent.fromPartial({ mask: 0, x: targetX, y: targetY, modifiers });
-        const rightDown = message.MouseEvent.fromPartial({ mask: 10, x: targetX, y: targetY, modifiers });
-        const rightUp = message.MouseEvent.fromPartial({ mask: 0, x: targetX, y: targetY, modifiers });
+        const rightDown = message.MouseEvent.fromPartial({ mask: 17, x: targetX, y: targetY, modifiers });
+        const rightUp = message.MouseEvent.fromPartial({ mask: 18, x: targetX, y: targetY, modifiers });
+        const resetMouse = message.MouseEvent.fromPartial({ mask: 0, x: targetX, y: targetY, modifiers });
 
         session.sendSecureMessage({ mouse_event: moveMouse });
         session.sendSecureMessage({ mouse_event: rightDown });
         session.sendSecureMessage({ mouse_event: rightUp });
+        session.sendSecureMessage({ mouse_event: resetMouse });
       } else if (action === 'wheel') {
         const mask = deltaY < 0 ? 32 : 64; // 滚轮上/下
         const wheelMouse = message.MouseEvent.fromPartial({
