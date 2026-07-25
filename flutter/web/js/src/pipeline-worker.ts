@@ -703,7 +703,7 @@ self.onmessage = (event: MessageEvent) => {
         y: 0,
         modifiers: [],
       });
-      session.sendSecureMessage({ mouse: initMouse });
+      session.sendSecureMessage({ mouse_event: initMouse });
 
       const misc = message.Misc.fromPartial({ refresh_video: true });
       session.sendSecureMessage({ misc }); // ⚡ 4. 派发带外 I-Frame 刷新请求
@@ -731,7 +731,7 @@ self.onmessage = (event: MessageEvent) => {
           y: targetY,
           modifiers,
         });
-        session.sendSecureMessage({ mouse });
+        session.sendSecureMessage({ mouse_event: mouse });
       } else if (action === 'down') {
         // ⚡ 1:1 官方逻辑：位置先行 (Position-First Move)，防止 Win32 拖拽框选卡死
         const moveMouse = message.MouseEvent.fromPartial({
@@ -740,7 +740,7 @@ self.onmessage = (event: MessageEvent) => {
           y: targetY,
           modifiers,
         });
-        session.sendSecureMessage({ mouse: moveMouse });
+        session.sendSecureMessage({ mouse_event: moveMouse });
 
         let mask = 9; // 左键 Down (9)
         if (button === 2) mask = 10; // 右键 Down (10)
@@ -752,7 +752,7 @@ self.onmessage = (event: MessageEvent) => {
           y: targetY,
           modifiers,
         });
-        session.sendSecureMessage({ mouse: downMouse });
+        session.sendSecureMessage({ mouse_event: downMouse });
       } else if (action === 'up') {
         let mask = 1; // 左键 Up (1)
         if (button === 2) mask = 2; // 右键 Up (2)
@@ -764,7 +764,7 @@ self.onmessage = (event: MessageEvent) => {
           y: targetY,
           modifiers,
         });
-        session.sendSecureMessage({ mouse: upMouse });
+        session.sendSecureMessage({ mouse_event: upMouse });
       } else if (action === 'wheel') {
         const mask = deltaY < 0 ? 32 : 64; // 滚轮上/下
         const wheelMouse = message.MouseEvent.fromPartial({
@@ -773,7 +773,7 @@ self.onmessage = (event: MessageEvent) => {
           y: targetY,
           modifiers,
         });
-        session.sendSecureMessage({ mouse: wheelMouse });
+        session.sendSecureMessage({ mouse_event: wheelMouse });
       }
     }
   } else if (type === "INPUT_KEY") {
@@ -822,8 +822,8 @@ self.onmessage = (event: MessageEvent) => {
       // ⚡ 1:1 官方逻辑：移出 Canvas / window.onblur 时强行下发全量 Up 物理释防
       const releaseLeft = message.MouseEvent.fromPartial({ mask: 1, x: 0, y: 0, modifiers: [] });
       const releaseRight = message.MouseEvent.fromPartial({ mask: 2, x: 0, y: 0, modifiers: [] });
-      session.sendSecureMessage({ mouse: releaseLeft });
-      session.sendSecureMessage({ mouse: releaseRight });
+      session.sendSecureMessage({ mouse_event: releaseLeft });
+      session.sendSecureMessage({ mouse_event: releaseRight });
     }
   }
 };
