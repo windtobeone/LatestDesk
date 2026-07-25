@@ -31,6 +31,8 @@ final SimpleWrapper<bool> _firstEnterImage = SimpleWrapper(false);
 // Used to skip session close if "move to new window" is clicked.
 final Map<String, bool> closeSessionOnDispose = {};
 
+_RemotePageState? activeRemotePageState;
+
 class RemotePage extends StatefulWidget {
   RemotePage({
     Key? key,
@@ -122,6 +124,7 @@ class _RemotePageState extends State<RemotePage>
   @override
   void initState() {
     super.initState();
+    activeRemotePageState = this;
     _focusCallback = (bool isFocused) {
       if (mounted) {
         setState(() {});
@@ -356,8 +359,25 @@ class _RemotePageState extends State<RemotePage>
     }
   }
 
+  void hotSwapPeerSession(String newDeviceId, {String? password}) {
+    if (!mounted) return;
+    debugPrint('[RemotePage] In-place hot swapping session to $newDeviceId');
+    _ffi.inputModel.enterOrLeave(false);
+    _ffi.dialogManager.dismissAll();
+    _ffi.close();
+    _ffi.start(
+      newDeviceId,
+      password: password,
+      forceRelay: widget.forceRelay,
+    );
+    _ffi.dialogManager.showLoading(translate('Connecting...'), onCancel: closeConnection);
+  }
+
   @override
   Future<void> dispose() async {
+    if (activeRemotePageState == this) {
+      activeRemotePageState = null;
+    }
     final closeSession = closeSessionOnDispose.remove(widget.id) ?? true;
 
     // https://github.com/flutter/flutter/issues/64935

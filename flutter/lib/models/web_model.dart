@@ -198,6 +198,12 @@ class PlatformFFI {
         return;
       }
       if (!stateGlobal.isInMainPage) {
+        if (desktop_remote.activeRemotePageState != null) {
+          debugPrint('[Dart Bridge] In-place hot swapping session for $deviceId without popping route');
+          gFFI.dialogManager.dismissAll();
+          desktop_remote.activeRemotePageState!.hotSwapPeerSession(deviceId, password: password);
+          return;
+        }
         debugPrint('[Dart Bridge] Force clearing Overlay stack for device $deviceId');
         gFFI.dialogManager.dismissAll();
         closeConnection();
@@ -211,8 +217,6 @@ class PlatformFFI {
           }
           stateGlobal.isInMainPage = true;
         }
-        // Option A: Render frame callback synchronization.
-        // Wait for 2 post-frame callbacks (~30ms) to ensure previous RemotePage dispose() completes physics teardown before connecting to new device.
         final frameCompleter = Completer<void>();
         WidgetsBinding.instance.addPostFrameCallback((_) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
