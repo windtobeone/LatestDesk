@@ -788,14 +788,22 @@ self.onmessage = (event: MessageEvent) => {
         session.sendSecureMessage({ mouse_event: rightUp });
         session.sendSecureMessage({ mouse_event: resetMouse });
       } else if (action === 'wheel') {
-        const mask = deltaY < 0 ? 32 : 64; // 滚轮上/下
+        // ⚡ 1:1 官方 globals.js 物理滚轮掩码：上滚=35, 下滚=67，跟刷 mask=0 归零复位
+        const mask = deltaY < 0 ? 35 : 67;
         const wheelMouse = message.MouseEvent.fromPartial({
           mask,
           x: targetX,
           y: targetY,
           modifiers,
         });
+        const resetMouse = message.MouseEvent.fromPartial({
+          mask: 0,
+          x: targetX,
+          y: targetY,
+          modifiers,
+        });
         session.sendSecureMessage({ mouse_event: wheelMouse });
+        session.sendSecureMessage({ mouse_event: resetMouse });
       }
     }
   } else if (type === "INPUT_KEY") {
