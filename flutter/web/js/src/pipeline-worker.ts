@@ -643,5 +643,49 @@ self.onmessage = (event: MessageEvent) => {
     } else {
       console.warn(`[Worker] TRANSFER_SESSION failed: no active background session for ${peerId}`);
     }
+  } else if (type === "INPUT_MOUSE") {
+    const session = activeSessions.get(peerId);
+    if (session && !session.isClosed) {
+      const { action, x, y, button } = payload || {};
+      let mask = 0;
+      if (action === 'move') {
+        mask = 0;
+      } else if (action === 'down') {
+        if (button === 0) mask = 1;      // Left click down
+        else if (button === 2) mask = 2; // Right click down
+        else if (button === 1) mask = 4; // Middle click down
+      } else if (action === 'up') {
+        mask = 0;                        // Button up
+      } else if (action === 'context') {
+        mask = 2;                        // Right click context
+      }
+      const mouse = message.MouseEvent.fromPartial({
+        mask,
+        x: Math.round(x || 0),
+        y: Math.round(y || 0),
+        modifiers: [],
+      });
+      session.sendSecureMessage({ mouse });
+    }
+  } else if (type === "INPUT_KEY") {
+    const session = activeSessions.get(peerId);
+    if (session && !session.isClosed) {
+      const { key, unicode, isDown } = payload || {};
+      if (key === 'Ctrl+Alt+Del') {
+        const key_event = message.KeyEvent.fromPartial({
+          down: true,
+          press: true,
+          control_key: message.ControlKey.Delete,
+        });
+        session.sendSecureMessage({ key_event });
+      } else if (unicode !== undefined) {
+        const key_event = message.KeyEvent.fromPartial({
+          down: Boolean(isDown),
+          press: false,
+          unicode: Number(unicode),
+        });
+        session.sendSecureMessage({ key_event });
+      }
+    }
   }
 };
