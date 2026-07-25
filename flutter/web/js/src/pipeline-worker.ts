@@ -638,10 +638,10 @@ self.onmessage = (event: MessageEvent) => {
   } else if (type === "TRANSFER_SESSION") {
     const session = activeSessions.get(peerId);
     if (session && !session.isClosed) {
-      console.log(`[Worker] TRANSFER_SESSION received for ${peerId}, boosting QoS to 60 FPS, unblocking view_only & requesting I-Frame`);
+      console.log(`[Worker] TRANSFER_SESSION received for ${peerId}, boosting QoS to 60 FPS, unblocking view_only & activating Win32 input sink`);
       session.customFps = 60; // ⚡ 1. 瞬间升频至 60 FPS 高清控制
 
-      // ⚡ 方案一：0ms 原地解封 OptionMessage 控制权限（允许鼠标、键盘、剪贴板操控）
+      // ⚡ 2. 方案一：0ms 原地解封 OptionMessage 控制权限（允许鼠标、键盘、剪贴板操控）
       const option = message.OptionMessage.fromPartial({
         view_only: message.OptionMessage_BoolOption.No,
         disable_input: message.OptionMessage_BoolOption.No,
@@ -650,8 +650,17 @@ self.onmessage = (event: MessageEvent) => {
       });
       session.sendSecureMessage({ option });
 
+      // ⚡ 3. 官方 L413 物理按键唤醒：下发 inputMouse(0,0,0) 物理激活受控端 Win32 输入消息队列！
+      const initMouse = message.MouseEvent.fromPartial({
+        mask: 0,
+        x: 0,
+        y: 0,
+        modifiers: [],
+      });
+      session.sendSecureMessage({ mouse: initMouse });
+
       const misc = message.Misc.fromPartial({ refresh_video: true });
-      session.sendSecureMessage({ misc }); // ⚡ 3. 派发带外 I-Frame 刷新请求
+      session.sendSecureMessage({ misc }); // ⚡ 4. 派发带外 I-Frame 刷新请求
       self.postMessage({
         type: "SESSION_TRANSFERRED",
         deviceId: peerId,
