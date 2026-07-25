@@ -781,6 +781,17 @@ self.onmessage = (event: MessageEvent) => {
           modifiers,
         });
         session.sendSecureMessage({ mouse_event: resetMouse });
+      } else if (action === 'context') {
+        // ⚡ 1:1 官方对齐：右键上下文菜单事件触发 Right Down (mask=10) 紧跟 Right Up (mask=2) + Reset (mask=0)
+        const moveMouse = message.MouseEvent.fromPartial({ mask: 0, x: targetX, y: targetY, modifiers });
+        const rightDown = message.MouseEvent.fromPartial({ mask: 10, x: targetX, y: targetY, modifiers });
+        const rightUp = message.MouseEvent.fromPartial({ mask: 2, x: targetX, y: targetY, modifiers });
+        const resetMouse = message.MouseEvent.fromPartial({ mask: 0, x: targetX, y: targetY, modifiers });
+
+        session.sendSecureMessage({ mouse_event: moveMouse });
+        session.sendSecureMessage({ mouse_event: rightDown });
+        session.sendSecureMessage({ mouse_event: rightUp });
+        session.sendSecureMessage({ mouse_event: resetMouse });
       } else if (action === 'wheel') {
         const mask = deltaY < 0 ? 32 : 64; // 滚轮上/下
         const wheelMouse = message.MouseEvent.fromPartial({
@@ -816,8 +827,10 @@ self.onmessage = (event: MessageEvent) => {
           });
           session.sendSecureMessage({ key_event });
         } else if (key && key.length === 1) {
+          // ⚡ 1:1 官方对齐：单字符按键只在 KeyDown (isDown = true) 时下发 unicode，KeyUp 时物理拦截以防重复打字 ('55')
+          if (!isDown) return;
           const key_event = message.KeyEvent.fromPartial({
-            down: Boolean(isDown),
+            down: true,
             unicode: key.charCodeAt(0),
             modifiers,
           });
