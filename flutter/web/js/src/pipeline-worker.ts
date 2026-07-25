@@ -720,14 +720,20 @@ self.onmessage = (event: MessageEvent) => {
   } else if (type === "INPUT_MOUSE") {
     const session = activeSessions.get(peerId);
     if (session && !session.isClosed) {
-      const { action, x, y, button, alt, ctrl, shift, command, deltaY } = payload || {};
+      const { action, x, y, button, buttons, alt, ctrl, shift, command, deltaY } = payload || {};
       const modifiers = getMod(alt, ctrl, shift, command);
       const targetX = Math.round(x || 0);
       const targetY = Math.round(y || 0);
 
       if (action === 'move') {
+        // ⚡ 根据 e.buttons 动态区分是否在拖拽中移动：1 左键拖拽, 2 右键拖拽
+        let mask = 0;
+        if (buttons === 1) mask = 1;
+        else if (buttons === 2) mask = 2;
+        else if (buttons === 4) mask = 4;
+
         const mouse = message.MouseEvent.fromPartial({
-          mask: 0,
+          mask,
           x: targetX,
           y: targetY,
           modifiers,
@@ -766,6 +772,15 @@ self.onmessage = (event: MessageEvent) => {
           modifiers,
         });
         session.sendSecureMessage({ mouse_event: upMouse });
+
+        // ⚡ 物理弹起后，跟发一个 mask=0 的还原移动报文，完全复位 Win32 按键状态机
+        const resetMouse = message.MouseEvent.fromPartial({
+          mask: 0,
+          x: targetX,
+          y: targetY,
+          modifiers,
+        });
+        session.sendSecureMessage({ mouse_event: resetMouse });
       } else if (action === 'wheel') {
         const mask = deltaY < 0 ? 32 : 64; // 滚轮上/下
         const wheelMouse = message.MouseEvent.fromPartial({
