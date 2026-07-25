@@ -371,12 +371,20 @@ class PeerSession {
     let p = hash([this.password || "", salt]);
     p = hash([p, challenge]);
 
+    const option = message.OptionMessage.fromPartial({
+      view_only: message.OptionMessage_BoolOption.No,
+      disable_input: message.OptionMessage_BoolOption.No,
+      disable_keyboard: message.OptionMessage_BoolOption.No,
+      disable_clipboard: message.OptionMessage_BoolOption.No,
+    });
+
     const login_request = message.LoginRequest.fromPartial({
       username: this.peerId,
       my_id: "web",
       my_name: "web",
       password: p,
       video_ack_required: true,
+      option,
     });
 
     this.sendSecureMessage({ login_request });
@@ -630,10 +638,20 @@ self.onmessage = (event: MessageEvent) => {
   } else if (type === "TRANSFER_SESSION") {
     const session = activeSessions.get(peerId);
     if (session && !session.isClosed) {
-      console.log(`[Worker] TRANSFER_SESSION received for ${peerId}, boosting QoS to 60 FPS & requesting I-Frame`);
+      console.log(`[Worker] TRANSFER_SESSION received for ${peerId}, boosting QoS to 60 FPS, unblocking view_only & requesting I-Frame`);
       session.customFps = 60; // ⚡ 1. 瞬间升频至 60 FPS 高清控制
+
+      // ⚡ 方案一：0ms 原地解封 OptionMessage 控制权限（允许鼠标、键盘、剪贴板操控）
+      const option = message.OptionMessage.fromPartial({
+        view_only: message.OptionMessage_BoolOption.No,
+        disable_input: message.OptionMessage_BoolOption.No,
+        disable_keyboard: message.OptionMessage_BoolOption.No,
+        disable_clipboard: message.OptionMessage_BoolOption.No,
+      });
+      session.sendSecureMessage({ option });
+
       const misc = message.Misc.fromPartial({ refresh_video: true });
-      session.sendSecureMessage({ misc }); // ⚡ 2. 派发带外 I-Frame 刷新请求
+      session.sendSecureMessage({ misc }); // ⚡ 3. 派发带外 I-Frame 刷新请求
       self.postMessage({
         type: "SESSION_TRANSFERRED",
         deviceId: peerId,
