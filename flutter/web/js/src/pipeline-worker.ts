@@ -643,49 +643,160 @@ self.onmessage = (event: MessageEvent) => {
     } else {
       console.warn(`[Worker] TRANSFER_SESSION failed: no active background session for ${peerId}`);
     }
+function getMod(alt?: boolean, ctrl?: boolean, shift?: boolean, command?: boolean): message.ControlKey[] {
+  const mod: message.ControlKey[] = [];
+  if (alt) mod.push(message.ControlKey.Alt);
+  if (ctrl) mod.push(message.ControlKey.Control);
+  if (shift) mod.push(message.ControlKey.Shift);
+  if (command) mod.push(message.ControlKey.Meta);
+  return mod;
+}
+
+function mapCodeToControlKey(code: string): message.ControlKey | undefined {
+  switch (code) {
+    case 'Backspace': return message.ControlKey.Backspace;
+    case 'Tab': return message.ControlKey.Tab;
+    case 'Enter': return message.ControlKey.Enter;
+    case 'Escape': return message.ControlKey.Escape;
+    case 'Space': return message.ControlKey.Space;
+    case 'Delete': return message.ControlKey.Delete;
+    case 'ArrowLeft': return message.ControlKey.Left;
+    case 'ArrowUp': return message.ControlKey.Up;
+    case 'ArrowRight': return message.ControlKey.Right;
+    case 'ArrowDown': return message.ControlKey.Down;
+    case 'ControlLeft':
+    case 'ControlRight': return message.ControlKey.Control;
+    case 'ShiftLeft':
+    case 'ShiftRight': return message.ControlKey.Shift;
+    case 'AltLeft':
+    case 'AltRight': return message.ControlKey.Alt;
+    case 'MetaLeft':
+    case 'MetaRight': return message.ControlKey.Meta;
+    case 'CapsLock': return message.ControlKey.CapsLock;
+    case 'F1': return message.ControlKey.F1;
+    case 'F2': return message.ControlKey.F2;
+    case 'F3': return message.ControlKey.F3;
+    case 'F4': return message.ControlKey.F4;
+    case 'F5': return message.ControlKey.F5;
+    case 'F6': return message.ControlKey.F6;
+    case 'F7': return message.ControlKey.F7;
+    case 'F8': return message.ControlKey.F8;
+    case 'F9': return message.ControlKey.F9;
+    case 'F10': return message.ControlKey.F10;
+    case 'F11': return message.ControlKey.F11;
+    case 'F12': return message.ControlKey.F12;
+    default: return undefined;
+  }
+}
+
   } else if (type === "INPUT_MOUSE") {
     const session = activeSessions.get(peerId);
     if (session && !session.isClosed) {
-      const { action, x, y, button } = payload || {};
-      let mask = 0;
+      const { action, x, y, button, alt, ctrl, shift, command, deltaY } = payload || {};
+      const modifiers = getMod(alt, ctrl, shift, command);
+      const targetX = Math.round(x || 0);
+      const targetY = Math.round(y || 0);
+
       if (action === 'move') {
-        mask = 0;
+        const mouse = message.MouseEvent.fromPartial({
+          mask: 0,
+          x: targetX,
+          y: targetY,
+          modifiers,
+        });
+        session.sendSecureMessage({ mouse });
       } else if (action === 'down') {
-        if (button === 0) mask = 1;      // Left click down
-        else if (button === 2) mask = 2; // Right click down
-        else if (button === 1) mask = 4; // Middle click down
+        // ⚡ 1:1 官方逻辑：位置先行 (Position-First Move)，防止 Win32 拖拽框选卡死
+        const moveMouse = message.MouseEvent.fromPartial({
+          mask: 0,
+          x: targetX,
+          y: targetY,
+          modifiers,
+        });
+        session.sendSecureMessage({ mouse: moveMouse });
+
+        let mask = 9; // 左键 Down (9)
+        if (button === 2) mask = 10; // 右键 Down (10)
+        else if (button === 1) mask = 17; // 中键 Down (17)
+
+        const downMouse = message.MouseEvent.fromPartial({
+          mask,
+          x: targetX,
+          y: targetY,
+          modifiers,
+        });
+        session.sendSecureMessage({ mouse: downMouse });
       } else if (action === 'up') {
-        mask = 0;                        // Button up
-      } else if (action === 'context') {
-        mask = 2;                        // Right click context
+        let mask = 1; // 左键 Up (1)
+        if (button === 2) mask = 2; // 右键 Up (2)
+        else if (button === 1) mask = 4; // 中键 Up (4)
+
+        const upMouse = message.MouseEvent.fromPartial({
+          mask,
+          x: targetX,
+          y: targetY,
+          modifiers,
+        });
+        session.sendSecureMessage({ mouse: upMouse });
+      } else if (action === 'wheel') {
+        const mask = deltaY < 0 ? 32 : 64; // 滚轮上/下
+        const wheelMouse = message.MouseEvent.fromPartial({
+          mask,
+          x: targetX,
+          y: targetY,
+          modifiers,
+        });
+        session.sendSecureMessage({ mouse: wheelMouse });
       }
-      const mouse = message.MouseEvent.fromPartial({
-        mask,
-        x: Math.round(x || 0),
-        y: Math.round(y || 0),
-        modifiers: [],
-      });
-      session.sendSecureMessage({ mouse });
     }
   } else if (type === "INPUT_KEY") {
     const session = activeSessions.get(peerId);
     if (session && !session.isClosed) {
-      const { key, unicode, isDown } = payload || {};
+      const { key, code, isDown, alt, ctrl, shift, command, unicode } = payload || {};
+      const modifiers = getMod(alt, ctrl, shift, command);
+
       if (key === 'Ctrl+Alt+Del') {
         const key_event = message.KeyEvent.fromPartial({
           down: true,
           press: true,
           control_key: message.ControlKey.Delete,
+          modifiers: getMod(true, true, false, false),
         });
         session.sendSecureMessage({ key_event });
-      } else if (unicode !== undefined) {
-        const key_event = message.KeyEvent.fromPartial({
-          down: Boolean(isDown),
-          press: false,
-          unicode: Number(unicode),
-        });
-        session.sendSecureMessage({ key_event });
+      } else {
+        const controlKey = mapCodeToControlKey(code || key);
+        if (controlKey !== undefined) {
+          const key_event = message.KeyEvent.fromPartial({
+            down: Boolean(isDown),
+            control_key: controlKey,
+            modifiers,
+          });
+          session.sendSecureMessage({ key_event });
+        } else if (key && key.length === 1) {
+          const key_event = message.KeyEvent.fromPartial({
+            down: Boolean(isDown),
+            unicode: key.charCodeAt(0),
+            modifiers,
+          });
+          session.sendSecureMessage({ key_event });
+        } else if (unicode !== undefined) {
+          const key_event = message.KeyEvent.fromPartial({
+            down: Boolean(isDown),
+            unicode: Number(unicode),
+            modifiers,
+          });
+          session.sendSecureMessage({ key_event });
+        }
       }
+    }
+  } else if (type === "RELEASE_ALL_KEYS") {
+    const session = activeSessions.get(peerId);
+    if (session && !session.isClosed) {
+      // ⚡ 1:1 官方逻辑：移出 Canvas / window.onblur 时强行下发全量 Up 物理释防
+      const releaseLeft = message.MouseEvent.fromPartial({ mask: 1, x: 0, y: 0, modifiers: [] });
+      const releaseRight = message.MouseEvent.fromPartial({ mask: 2, x: 0, y: 0, modifiers: [] });
+      session.sendSecureMessage({ mouse: releaseLeft });
+      session.sendSecureMessage({ mouse: releaseRight });
     }
   }
 };
