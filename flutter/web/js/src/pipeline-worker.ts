@@ -585,7 +585,7 @@ self.onmessage = (event: MessageEvent) => {
 
         const isDowngrade = !payload.password && existing.password;
 
-        if (isCredentialIdentical || isDowngrade) {
+        if ((isCredentialIdentical || isDowngrade) && !payload.force && !payload.isControl) {
           self.postMessage({ 
             type: "DEBUG_LOG", 
             deviceId: peerId, 

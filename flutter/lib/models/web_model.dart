@@ -201,7 +201,6 @@ class PlatformFFI {
         debugPrint('[Dart Bridge] Force clearing Overlay stack for device $deviceId');
         gFFI.dialogManager.dismissAll();
         closeConnection();
-        await Future.delayed(const Duration(milliseconds: 150));
         gFFI.inputModel.enterOrLeave(false);
         BuildContext? ctx = globalKey.currentContext ?? Get.context;
         if (ctx != null) {
@@ -212,6 +211,17 @@ class PlatformFFI {
           }
           stateGlobal.isInMainPage = true;
         }
+        // Option A: Render frame callback synchronization.
+        // Wait for 2 post-frame callbacks (~30ms) to ensure previous RemotePage dispose() completes physics teardown before connecting to new device.
+        final frameCompleter = Completer<void>();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!frameCompleter.isCompleted) {
+              frameCompleter.complete();
+            }
+          });
+        });
+        await frameCompleter.future;
       }
       BuildContext? ctx = globalKey.currentContext ?? Get.context;
       int retries = 0;
