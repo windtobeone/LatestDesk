@@ -590,14 +590,19 @@ function mapCodeToControlKey(code: string): message.ControlKey | undefined {
   switch (code) {
     case 'Backspace': return message.ControlKey.Backspace;
     case 'Tab': return message.ControlKey.Tab;
-    case 'Enter': return message.ControlKey.Enter;
+    case 'Enter':
+    case 'NumpadEnter': return message.ControlKey.Return;
     case 'Escape': return message.ControlKey.Escape;
     case 'Space': return message.ControlKey.Space;
     case 'Delete': return message.ControlKey.Delete;
-    case 'ArrowLeft': return message.ControlKey.Left;
-    case 'ArrowUp': return message.ControlKey.Up;
-    case 'ArrowRight': return message.ControlKey.Right;
-    case 'ArrowDown': return message.ControlKey.Down;
+    case 'Home': return message.ControlKey.Home;
+    case 'End': return message.ControlKey.End;
+    case 'PageUp': return message.ControlKey.PageUp;
+    case 'PageDown': return message.ControlKey.PageDown;
+    case 'ArrowLeft': return message.ControlKey.LeftArrow;
+    case 'ArrowUp': return message.ControlKey.UpArrow;
+    case 'ArrowRight': return message.ControlKey.RightArrow;
+    case 'ArrowDown': return message.ControlKey.DownArrow;
     case 'ControlLeft':
     case 'ControlRight': return message.ControlKey.Control;
     case 'ShiftLeft':
