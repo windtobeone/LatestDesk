@@ -624,5 +624,21 @@ self.onmessage = (event: MessageEvent) => {
       session.customFps = payload.customFps || 30;
       console.log(`[Worker] Updated QoS limits for ${peerId}: customFps=${session.customFps}`);
     }
+  } else if (type === "TRANSFER_SESSION") {
+    const session = activeSessions.get(peerId);
+    if (session && !session.isClosed) {
+      console.log(`[Worker] TRANSFER_SESSION received for ${peerId}, boosting QoS to 60 FPS & requesting I-Frame`);
+      session.customFps = 60; // ⚡ 1. 瞬间升频至 60 FPS 高清控制
+      const misc = message.Misc.fromPartial({ refresh_video: true });
+      session.sendSecureMessage({ misc }); // ⚡ 2. 派发带外 I-Frame 刷新请求
+      self.postMessage({
+        type: "SESSION_TRANSFERRED",
+        deviceId: peerId,
+        isControl: true,
+        fps: 60,
+      });
+    } else {
+      console.warn(`[Worker] TRANSFER_SESSION failed: no active background session for ${peerId}`);
+    }
   }
 };
