@@ -201,6 +201,7 @@ class PlatformFFI {
         debugPrint('[Dart Bridge] Force clearing Overlay stack for device $deviceId');
         gFFI.dialogManager.dismissAll();
         closeConnection();
+        await Future.delayed(const Duration(milliseconds: 150));
         gFFI.inputModel.enterOrLeave(false);
         BuildContext? ctx = globalKey.currentContext ?? Get.context;
         if (ctx != null) {

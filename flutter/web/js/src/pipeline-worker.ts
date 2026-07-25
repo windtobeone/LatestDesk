@@ -388,6 +388,10 @@ class PeerSession {
     }
 
     console.log(`[Worker Auth] Successfully logged into ${this.peerId}`);
+    try {
+      const reqKeyframe = message.Misc.fromPartial({ refresh_video: true });
+      this.sendSecureMessage({ misc: reqKeyframe });
+    } catch (e) {}
     self.postMessage({ type: "WASM_CONNECTED", deviceId: this.peerId });
   }
 
