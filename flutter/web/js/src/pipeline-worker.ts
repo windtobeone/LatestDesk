@@ -705,10 +705,11 @@ self.onmessage = (event: MessageEvent) => {
       const misc = message.Misc.fromPartial({ refresh_video: true });
       session.sendSecureMessage({ misc });
     }
-  } else if (type === "SET_QOS_LIMIT") {
+  } else if (type === "SET_QOS_LIMIT" || type === "SET_FPS") {
     const session = activeSessions.get(peerId);
     if (session) {
-      session.customFps = payload.customFps || 30;
+      const fpsVal = typeof payload === "object" ? (payload.fps || payload.customFps) : payload;
+      session.customFps = Number(fpsVal) || 60;
       console.log(`[Worker] Updated QoS limits for ${peerId}: customFps=${session.customFps}`);
     }
   } else if (type === "TRANSFER_SESSION") {
