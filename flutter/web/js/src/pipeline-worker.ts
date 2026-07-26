@@ -586,6 +586,28 @@ function getMod(alt?: boolean, ctrl?: boolean, shift?: boolean, command?: boolea
   return mod;
 }
 
+const CODE_TO_SCANCODE: Record<string, number> = {
+  // Number row
+  'Digit1': 0x02, 'Digit2': 0x03, 'Digit3': 0x04, 'Digit4': 0x05, 'Digit5': 0x06,
+  'Digit6': 0x07, 'Digit7': 0x08, 'Digit8': 0x09, 'Digit9': 0x0A, 'Digit0': 0x0B,
+  'Minus': 0x0C, 'Equal': 0x0D,
+
+  // Row 1
+  'KeyQ': 0x10, 'KeyW': 0x11, 'KeyE': 0x12, 'KeyR': 0x13, 'KeyT': 0x14,
+  'KeyY': 0x15, 'KeyU': 0x16, 'KeyI': 0x17, 'KeyO': 0x18, 'KeyP': 0x19,
+  'BracketLeft': 0x1A, 'BracketRight': 0x1B,
+
+  // Row 2
+  'KeyA': 0x1E, 'KeyS': 0x1F, 'KeyD': 0x20, 'KeyF': 0x21, 'KeyG': 0x22,
+  'KeyH': 0x23, 'KeyJ': 0x24, 'KeyK': 0x25, 'KeyL': 0x26,
+  'Semicolon': 0x27, 'Quote': 0x28, 'Backquote': 0x29,
+
+  // Row 3
+  'Backslash': 0x2B, 'KeyZ': 0x2C, 'KeyX': 0x2D, 'KeyC': 0x2E, 'KeyV': 0x2F,
+  'KeyB': 0x30, 'KeyN': 0x31, 'KeyM': 0x32, 'Comma': 0x33, 'Period': 0x34,
+  'Slash': 0x35,
+};
+
 function mapCodeToControlKey(code: string): message.ControlKey | undefined {
   switch (code) {
     case 'Backspace': return message.ControlKey.Backspace;
@@ -831,51 +853,44 @@ self.onmessage = (event: MessageEvent) => {
         });
         session.sendSecureMessage({ key_event });
       } else {
-        const controlKey = mapCodeToControlKey(code || key);
-        if (controlKey !== undefined) {
+        const scancode = CODE_TO_SCANCODE[code];
+        if (scancode !== undefined) {
+          // ⚡ 1:1 官方硬件扫描码重构：下发准确的物理 Win32 Scancode
+          // 数字 1 ➔ Scancode 0x02 (2)，数字 2 ➔ Scancode 0x03 (3)！
+          // 字母 KeyN ➔ Scancode 0x31 (49)，字母 KeyM ➔ Scancode 0x32 (50)！
+          // 彻底解决 49 误将数字 1 当成字母 N 输入的数学错位！
           const key_event = message.KeyEvent.fromPartial({
             down: Boolean(isDown),
-            control_key: controlKey,
-            modifiers,
-          });
-          session.sendSecureMessage({ key_event });
-        } else if (code && code.startsWith('Key')) {
-          // ⚡ 1:1 输入法与系统热键双通重构：
-          // 1. 从 code ('KeyN') 提取小写字母 'n' (110) 绕过 e.key === "Process" 死锁
-          // 2. 传入 mode: message.KeyboardMode.Map (1)，强行指示受控端 Rust 物理服务端走 KEYEVENTF_SCANCODE 分支！
-          // 物理效果：完美唤醒远端 Windows 微软拼音/搜狗输入法 (Mode A)，候选框实时弹出并合成中文！
-          const charCode = code.substring(3).toLowerCase().charCodeAt(0);
-          const key_event = message.KeyEvent.fromPartial({
-            down: Boolean(isDown),
-            chr: charCode,
+            chr: scancode,
             mode: message.KeyboardMode.Map, // 1 (Map Mode -> KEYEVENTF_SCANCODE)
             modifiers,
           });
           session.sendSecureMessage({ key_event });
-        } else if (code && code.startsWith('Digit')) {
-          const charCode = code.substring(5).charCodeAt(0);
-          const key_event = message.KeyEvent.fromPartial({
-            down: Boolean(isDown),
-            chr: charCode,
-            mode: message.KeyboardMode.Map, // 1 (Map Mode -> KEYEVENTF_SCANCODE)
-            modifiers,
-          });
-          session.sendSecureMessage({ key_event });
-        } else if (key && key.length === 1) {
-          if (!isDown) return;
-          const key_event = message.KeyEvent.fromPartial({
-            down: true,
-            unicode: key.charCodeAt(0),
-            modifiers,
-          });
-          session.sendSecureMessage({ key_event });
-        } else if (unicode !== undefined) {
-          const key_event = message.KeyEvent.fromPartial({
-            down: Boolean(isDown),
-            unicode: Number(unicode),
-            modifiers,
-          });
-          session.sendSecureMessage({ key_event });
+        } else {
+          const controlKey = mapCodeToControlKey(code || key);
+          if (controlKey !== undefined) {
+            const key_event = message.KeyEvent.fromPartial({
+              down: Boolean(isDown),
+              control_key: controlKey,
+              modifiers,
+            });
+            session.sendSecureMessage({ key_event });
+          } else if (key && key.length === 1) {
+            if (!isDown) return;
+            const key_event = message.KeyEvent.fromPartial({
+              down: true,
+              unicode: key.charCodeAt(0),
+              modifiers,
+            });
+            session.sendSecureMessage({ key_event });
+          } else if (unicode !== undefined) {
+            const key_event = message.KeyEvent.fromPartial({
+              down: Boolean(isDown),
+              unicode: Number(unicode),
+              modifiers,
+            });
+            session.sendSecureMessage({ key_event });
+          }
         }
       }
     }
