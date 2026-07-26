@@ -840,14 +840,15 @@ self.onmessage = (event: MessageEvent) => {
           });
           session.sendSecureMessage({ key_event });
         } else if (code && code.startsWith('Key')) {
-          // ⚡ 1:1 输入法防死锁重构：
-          // 当 Chrome / 输入法激活时，e.key 会被浏览器填入 "Process" (长度为 7)
-          // 绝不能依赖 key.length === 1！必须直接从 code ('KeyN') 中提取小写字母 'n' (110) 下发 chr
-          // 这样无论是模式 A 还是模式 B，远端 Windows 微软拼音/搜狗输入法都能 100% 唤醒拼音候选框！
+          // ⚡ 1:1 输入法与系统热键双通重构：
+          // 1. 从 code ('KeyN') 提取小写字母 'n' (110) 绕过 e.key === "Process" 死锁
+          // 2. 传入 mode: message.KeyboardMode.Map (1)，强行指示受控端 Rust 物理服务端走 KEYEVENTF_SCANCODE 分支！
+          // 物理效果：完美唤醒远端 Windows 微软拼音/搜狗输入法 (Mode A)，候选框实时弹出并合成中文！
           const charCode = code.substring(3).toLowerCase().charCodeAt(0);
           const key_event = message.KeyEvent.fromPartial({
             down: Boolean(isDown),
             chr: charCode,
+            mode: message.KeyboardMode.Map, // 1 (Map Mode -> KEYEVENTF_SCANCODE)
             modifiers,
           });
           session.sendSecureMessage({ key_event });
@@ -856,6 +857,7 @@ self.onmessage = (event: MessageEvent) => {
           const key_event = message.KeyEvent.fromPartial({
             down: Boolean(isDown),
             chr: charCode,
+            mode: message.KeyboardMode.Map, // 1 (Map Mode -> KEYEVENTF_SCANCODE)
             modifiers,
           });
           session.sendSecureMessage({ key_event });
