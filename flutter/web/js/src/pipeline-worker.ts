@@ -379,6 +379,7 @@ class PeerSession {
       show_remote_cursor: message.OptionMessage_BoolOption.No,
       follow_remote_cursor: message.OptionMessage_BoolOption.No,
       show_my_cursor: message.OptionMessage_BoolOption.No,
+      image_quality: message.ImageQuality.Balanced, // ⚡ 1:1 对齐官方：强制均衡 2Mbps 视频码率，防止码率爆炸！
     });
 
     const login_request = message.LoginRequest.fromPartial({
@@ -713,9 +714,10 @@ self.onmessage = (event: MessageEvent) => {
       session.customFps = targetFps;
       console.log(`[Worker] Updated QoS limits for ${peerId}: customFps=${session.customFps}`);
 
-      // ⚡ 真正下发 OptionMessage.custom_fps 给受控端 Rust 服务端！
+      // ⚡ 真正下发 OptionMessage.custom_fps 与 Balanced 码率给受控端 Rust 服务端！
       const option = message.OptionMessage.fromPartial({
         custom_fps: targetFps,
+        image_quality: message.ImageQuality.Balanced,
       });
       const misc = message.Misc.fromPartial({ option });
       session.sendSecureMessage({ misc });
@@ -736,6 +738,7 @@ self.onmessage = (event: MessageEvent) => {
         follow_remote_cursor: message.OptionMessage_BoolOption.No,
         show_my_cursor: message.OptionMessage_BoolOption.No,
         custom_fps: 60, // ⚡ 真正下发 60 FPS 给受控端 Rust 服务端 VIDEO_QOS！
+        image_quality: message.ImageQuality.Balanced, // ⚡ 物理将受控端视频码率压回 2Mbps，防止塞爆 TCP 管道卡顿！
       });
       const misc = message.Misc.fromPartial({
         option,
