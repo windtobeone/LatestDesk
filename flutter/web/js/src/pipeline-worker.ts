@@ -720,6 +720,7 @@ self.onmessage = (event: MessageEvent) => {
         disable_input: message.OptionMessage_BoolOption.No,
         disable_keyboard: message.OptionMessage_BoolOption.No,
         disable_clipboard: message.OptionMessage_BoolOption.No,
+        show_remote_cursor: message.OptionMessage_BoolOption.No, // ⚡ 彻底消除受控端视频流内拖动时的双鼠标重影！
       });
       const misc = message.Misc.fromPartial({
         option,
