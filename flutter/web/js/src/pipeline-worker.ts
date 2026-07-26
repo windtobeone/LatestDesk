@@ -709,8 +709,16 @@ self.onmessage = (event: MessageEvent) => {
     const session = activeSessions.get(peerId);
     if (session) {
       const fpsVal = typeof payload === "object" ? (payload.fps || payload.customFps) : payload;
-      session.customFps = Number(fpsVal) || 60;
+      const targetFps = Number(fpsVal) || 60;
+      session.customFps = targetFps;
       console.log(`[Worker] Updated QoS limits for ${peerId}: customFps=${session.customFps}`);
+
+      // ⚡ 真正下发 OptionMessage.custom_fps 给受控端 Rust 服务端！
+      const option = message.OptionMessage.fromPartial({
+        custom_fps: targetFps,
+      });
+      const misc = message.Misc.fromPartial({ option });
+      session.sendSecureMessage({ misc });
     }
   } else if (type === "TRANSFER_SESSION") {
     const session = activeSessions.get(peerId);
@@ -718,7 +726,7 @@ self.onmessage = (event: MessageEvent) => {
       console.log(`[Worker] TRANSFER_SESSION received for ${peerId}, boosting QoS to 60 FPS, unblocking view_only & activating Win32 input sink`);
       session.customFps = 60; // ⚡ 1. 瞬间升频至 60 FPS 高清控制
 
-      // ⚡ 2. 0ms 原地解封 OptionMessage 控制权限（必须包裹在 misc.option 杂项协议包中！）
+      // ⚡ 2. 0ms 原地解封 OptionMessage 控制权限与 60 FPS 降压发送给受控端（必须包裹在 misc.option 杂项协议包中！）
       const option = message.OptionMessage.fromPartial({
         view_only: message.OptionMessage_BoolOption.No,
         disable_input: message.OptionMessage_BoolOption.No,
@@ -727,6 +735,7 @@ self.onmessage = (event: MessageEvent) => {
         show_remote_cursor: message.OptionMessage_BoolOption.No, // ⚡ 物理关闭受控端远端光标广播！
         follow_remote_cursor: message.OptionMessage_BoolOption.No,
         show_my_cursor: message.OptionMessage_BoolOption.No,
+        custom_fps: 60, // ⚡ 真正下发 60 FPS 给受控端 Rust 服务端 VIDEO_QOS！
       });
       const misc = message.Misc.fromPartial({
         option,
