@@ -498,6 +498,19 @@ class PeerSession {
             currentDisplay: pi.current_display || 0,
           });
         }
+      } else if (msg.clipboard) {
+        const cb = msg.clipboard;
+        if (cb.content && cb.content.length > 0) {
+          try {
+            const text = new TextDecoder().decode(cb.content);
+            self.postMessage({
+              type: "CLIPBOARD_TEXT",
+              deviceId: this.peerId,
+              text,
+            });
+            console.log(`[Worker] Received remote clipboard text length=${text.length}`);
+          } catch (e) {}
+        }
       }
     }
   }
@@ -1076,6 +1089,20 @@ self.onmessage = (event: MessageEvent) => {
           modifiers: getMod(false, true, true, false),
         });
         session.sendSecureMessage({ key_event: escMsg });
+      }
+    }
+  } else if (type === "SEND_CLIPBOARD") {
+    const session = activeSessions.get(peerId);
+    if (session && !session.isClosed) {
+      const text = payload?.text || "";
+      if (text) {
+        const content = new TextEncoder().encode(text);
+        const clipboard = message.Clipboard.fromPartial({
+          compress: false,
+          content,
+        });
+        session.sendSecureMessage({ clipboard });
+        console.log(`[Worker] Sent local clipboard to remote host length=${text.length}`);
       }
     }
   }
