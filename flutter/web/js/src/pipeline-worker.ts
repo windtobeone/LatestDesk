@@ -262,6 +262,14 @@ class PeerSession {
         try {
           const msg = message.Message.decode(bytes);
           
+          // ⚡ 核心 1 & 核心 2：在 ws.onmessage 顶层零延迟 (< 1ms) 拦截与镜像回发 TestDelay 测速包，采用双重属性防序列化丢失
+          if (msg.test_delay || msg.TestDelay) {
+            const t = msg.test_delay || msg.TestDelay;
+            if (!t.from_client) {
+              this.sendSecureMessage({ test_delay: t, testDelay: t } as any);
+            }
+          }
+
           const keys = Object.keys(msg).filter(k => (msg as any)[k] !== undefined);
           const msgType = keys.join(",") || "empty";
           self.postMessage({ type: "DEBUG_LOG", deviceId: this.peerId, text: `[Worker] Recv msg: ${msgType}, readNonce: ${this.readNonce}` });
@@ -376,10 +384,14 @@ class PeerSession {
       disable_input: message.OptionMessage_BoolOption.No,
       disable_keyboard: message.OptionMessage_BoolOption.No,
       disable_clipboard: message.OptionMessage_BoolOption.No,
-      show_remote_cursor: message.OptionMessage_BoolOption.No,
-      follow_remote_cursor: message.OptionMessage_BoolOption.No,
+      show_remote_cursor: message.OptionMessage_BoolOption.Yes,
+      follow_remote_cursor: message.OptionMessage_BoolOption.Yes,
+      follow_remote_window: message.OptionMessage_BoolOption.Yes,
       show_my_cursor: message.OptionMessage_BoolOption.No,
-      image_quality: message.ImageQuality.Balanced, // ⚡ 1:1 对齐官方：强制均衡 2Mbps 视频码率，防止码率爆炸！
+      image_quality: message.ImageQuality.Balanced,
+      custom_image_quality: 0,
+      custom_fps: 60,
+      supported_decoding: undefined,
     });
 
     const login_request = message.LoginRequest.fromPartial({
