@@ -840,28 +840,23 @@ self.onmessage = (event: MessageEvent) => {
           });
           session.sendSecureMessage({ key_event });
         } else if (key && key.length === 1) {
-          // ⚡ 1:1 官方对齐：单字符按键只在 KeyDown (isDown = true) 时下发，KeyUp 时物理拦截以防重复打字 ('55')
-          if (!isDown) return;
+          // ⚡ 1:1 官方 common.ts L50-63 原版逻辑：
+          // 字母按键 (a-z) 100% 下发 chr (小写 ASCII 码)，支持 Down (down=true) 和 Up (down=false)
+          // 1. 物理激活远端 Windows 微软拼音/搜狗输入法 (Mode A)，候选框实时弹出拼音！
+          // 2. 物理唤醒 Win+R (运行)、Win+E (资源管理器)、Win+D (显示桌面) 等系统热键，告别大写 E 冲突！
+          const charCode = key.toLowerCase().charCodeAt(0);
+          const isAlpha = (charCode >= 97 && charCode <= 122); // 'a' - 'z'
 
-          // ⚡ 1:1 Win32 物理对齐：当存在 Win/Ctrl/Alt 修饰键时，物理发 chr (VK 码) 以便 Win32 响应系统热键 (Win+R, Win+E, Win+D)
-          const hasModifier = modifiers.length > 0;
-          if (hasModifier && code && code.startsWith('Key')) {
-            const vkCode = code.substring(3).charCodeAt(0); // 'KeyR' -> 82 ('R' 的大写 ASCII 虚拟键码)
+          if (isAlpha) {
             const key_event = message.KeyEvent.fromPartial({
-              down: true,
-              chr: vkCode,
-              modifiers,
-            });
-            session.sendSecureMessage({ key_event });
-          } else if (hasModifier && code && code.startsWith('Digit')) {
-            const vkCode = code.substring(5).charCodeAt(0); // 'Digit1' -> 49 ('1' 的 ASCII 虚拟键码)
-            const key_event = message.KeyEvent.fromPartial({
-              down: true,
-              chr: vkCode,
+              down: Boolean(isDown),
+              chr: charCode,
               modifiers,
             });
             session.sendSecureMessage({ key_event });
           } else {
+            // 数字与符号键：KeyDown 时下发 unicode
+            if (!isDown) return;
             const key_event = message.KeyEvent.fromPartial({
               down: true,
               unicode: key.charCodeAt(0),
