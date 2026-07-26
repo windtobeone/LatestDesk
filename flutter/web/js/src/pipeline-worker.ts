@@ -454,6 +454,16 @@ class PeerSession {
         if (!test_delay.from_client) {
           this.sendSecureMessage({ test_delay });
         }
+      } else if (msg.peer_info || msg.login_response?.peer_info) {
+        const pi = msg.peer_info || msg.login_response?.peer_info;
+        if (pi) {
+          self.postMessage({
+            type: "PEER_INFO",
+            deviceId: this.peerId,
+            displays: pi.displays || [],
+            currentDisplay: pi.current_display || 0,
+          });
+        }
       }
     }
   }
@@ -957,6 +967,81 @@ self.onmessage = (event: MessageEvent) => {
       const releaseRight = message.MouseEvent.fromPartial({ mask: 2, x: 0, y: 0, modifiers: [] });
       session.sendSecureMessage({ mouse_event: releaseLeft });
       session.sendSecureMessage({ mouse_event: releaseRight });
+    }
+  } else if (type === "SET_DISPLAY") {
+    const session = activeSessions.get(peerId);
+    if (session && !session.isClosed) {
+      const displayIdx = Number(payload?.displayIdx) || 0;
+      const option = message.OptionMessage.fromPartial({
+        current_display: displayIdx,
+      });
+      const misc = message.Misc.fromPartial({ option, refresh_video: true });
+      session.sendSecureMessage({ misc });
+      console.log(`[Worker] Switched display for ${peerId} to displayIdx=${displayIdx}`);
+    }
+  } else if (type === "SET_QUALITY") {
+    const session = activeSessions.get(peerId);
+    if (session && !session.isClosed) {
+      const quality = payload?.quality || message.ImageQuality.Balanced;
+      const option = message.OptionMessage.fromPartial({
+        image_quality: quality,
+      });
+      const misc = message.Misc.fromPartial({ option, refresh_video: true });
+      session.sendSecureMessage({ misc });
+      console.log(`[Worker] Updated quality for ${peerId} to quality=${quality}`);
+    }
+  } else if (type === "SET_OPTION") {
+    const session = activeSessions.get(peerId);
+    if (session && !session.isClosed) {
+      const { optionName, value } = payload || {};
+      const boolVal = value ? message.OptionMessage_BoolOption.Yes : message.OptionMessage_BoolOption.No;
+      const optionObj: any = {};
+      if (optionName) optionObj[optionName] = boolVal;
+      const option = message.OptionMessage.fromPartial(optionObj);
+      const misc = message.Misc.fromPartial({ option });
+      session.sendSecureMessage({ misc });
+      console.log(`[Worker] Set option ${optionName}=${value} for ${peerId}`);
+    }
+  } else if (type === "INJECT_SYS_KEY") {
+    const session = activeSessions.get(peerId);
+    if (session && !session.isClosed) {
+      const combo = payload?.combo;
+      if (combo === "CTRL_ALT_DEL") {
+        const key_event = message.KeyEvent.fromPartial({
+          down: true,
+          press: true,
+          control_key: message.ControlKey.Delete,
+          modifiers: getMod(true, true, false, false),
+        });
+        session.sendSecureMessage({ key_event });
+      } else if (combo === "WIN_KEY") {
+        const winDown = message.KeyEvent.fromPartial({
+          down: true,
+          control_key: message.ControlKey.Meta,
+        });
+        const winUp = message.KeyEvent.fromPartial({
+          down: false,
+          control_key: message.ControlKey.Meta,
+        });
+        session.sendSecureMessage({ key_event: winDown });
+        session.sendSecureMessage({ key_event: winUp });
+      } else if (combo === "ALT_TAB") {
+        const altTab = message.KeyEvent.fromPartial({
+          down: true,
+          press: true,
+          control_key: message.ControlKey.Tab,
+          modifiers: getMod(true, false, false, false),
+        });
+        session.sendSecureMessage({ key_event: altTab });
+      } else if (combo === "CTRL_SHIFT_ESC") {
+        const escMsg = message.KeyEvent.fromPartial({
+          down: true,
+          press: true,
+          control_key: message.ControlKey.Escape,
+          modifiers: getMod(false, true, true, false),
+        });
+        session.sendSecureMessage({ key_event: escMsg });
+      }
     }
   }
 };
