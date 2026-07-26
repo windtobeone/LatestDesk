@@ -853,43 +853,67 @@ self.onmessage = (event: MessageEvent) => {
         });
         session.sendSecureMessage({ key_event });
       } else {
-        const scancode = CODE_TO_SCANCODE[code];
-        if (scancode !== undefined) {
-          // ⚡ 1:1 官方硬件扫描码重构：下发准确的物理 Win32 Scancode
-          // 数字 1 ➔ Scancode 0x02 (2)，数字 2 ➔ Scancode 0x03 (3)！
-          // 字母 KeyN ➔ Scancode 0x31 (49)，字母 KeyM ➔ Scancode 0x32 (50)！
-          // 彻底解决 49 误将数字 1 当成字母 N 输入的数学错位！
-          const key_event = message.KeyEvent.fromPartial({
-            down: Boolean(isDown),
-            chr: scancode,
-            mode: message.KeyboardMode.Map, // 1 (Map Mode -> KEYEVENTF_SCANCODE)
-            modifiers,
-          });
-          session.sendSecureMessage({ key_event });
+        // ⚡ 1:1 智能 NumLock 双态物理映射：
+        if (code && code.startsWith('Numpad')) {
+          // 1. 如果 NumLock 关闭 (e.key 变成了 Home, End, PageUp, ArrowLeft 等导航功能键)
+          const navControlKey = key ? mapCodeToControlKey(key) : undefined;
+          if (navControlKey !== undefined) {
+            const key_event = message.KeyEvent.fromPartial({
+              down: Boolean(isDown),
+              control_key: navControlKey,
+              modifiers,
+            });
+            session.sendSecureMessage({ key_event });
+          } else {
+            // 2. 如果 NumLock 开启 (e.key 是 '1', '2', '3' 等数字)：
+            // 将 Numpad1~0 重定向为 Digit1~0 主键盘扫描码，物理实现完美的输入法选词与纯数字打字！
+            const mainCode = 'Digit' + (code.length === 7 ? code[6] : code.substring(6));
+            const scancode = CODE_TO_SCANCODE[mainCode] || CODE_TO_SCANCODE[code];
+            if (scancode !== undefined) {
+              const key_event = message.KeyEvent.fromPartial({
+                down: Boolean(isDown),
+                chr: scancode,
+                mode: message.KeyboardMode.Map, // 1 (Map Mode -> KEYEVENTF_SCANCODE)
+                modifiers,
+              });
+              session.sendSecureMessage({ key_event });
+            }
+          }
         } else {
-          const controlKey = mapCodeToControlKey(code || key);
-          if (controlKey !== undefined) {
+          const scancode = CODE_TO_SCANCODE[code];
+          if (scancode !== undefined) {
             const key_event = message.KeyEvent.fromPartial({
               down: Boolean(isDown),
-              control_key: controlKey,
+              chr: scancode,
+              mode: message.KeyboardMode.Map, // 1 (Map Mode -> KEYEVENTF_SCANCODE)
               modifiers,
             });
             session.sendSecureMessage({ key_event });
-          } else if (key && key.length === 1) {
-            if (!isDown) return;
-            const key_event = message.KeyEvent.fromPartial({
-              down: true,
-              unicode: key.charCodeAt(0),
-              modifiers,
-            });
-            session.sendSecureMessage({ key_event });
-          } else if (unicode !== undefined) {
-            const key_event = message.KeyEvent.fromPartial({
-              down: Boolean(isDown),
-              unicode: Number(unicode),
-              modifiers,
-            });
-            session.sendSecureMessage({ key_event });
+          } else {
+            const controlKey = mapCodeToControlKey(code || key);
+            if (controlKey !== undefined) {
+              const key_event = message.KeyEvent.fromPartial({
+                down: Boolean(isDown),
+                control_key: controlKey,
+                modifiers,
+              });
+              session.sendSecureMessage({ key_event });
+            } else if (key && key.length === 1) {
+              if (!isDown) return;
+              const key_event = message.KeyEvent.fromPartial({
+                down: true,
+                unicode: key.charCodeAt(0),
+                modifiers,
+              });
+              session.sendSecureMessage({ key_event });
+            } else if (unicode !== undefined) {
+              const key_event = message.KeyEvent.fromPartial({
+                down: Boolean(isDown),
+                unicode: Number(unicode),
+                modifiers,
+              });
+              session.sendSecureMessage({ key_event });
+            }
           }
         }
       }
