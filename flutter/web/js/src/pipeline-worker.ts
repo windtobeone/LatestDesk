@@ -376,6 +376,9 @@ class PeerSession {
       disable_input: message.OptionMessage_BoolOption.No,
       disable_keyboard: message.OptionMessage_BoolOption.No,
       disable_clipboard: message.OptionMessage_BoolOption.No,
+      show_remote_cursor: message.OptionMessage_BoolOption.No,
+      follow_remote_cursor: message.OptionMessage_BoolOption.No,
+      show_my_cursor: message.OptionMessage_BoolOption.No,
     });
 
     const login_request = message.LoginRequest.fromPartial({
@@ -720,7 +723,9 @@ self.onmessage = (event: MessageEvent) => {
         disable_input: message.OptionMessage_BoolOption.No,
         disable_keyboard: message.OptionMessage_BoolOption.No,
         disable_clipboard: message.OptionMessage_BoolOption.No,
-        show_remote_cursor: message.OptionMessage_BoolOption.No, // ⚡ 彻底消除受控端视频流内拖动时的双鼠标重影！
+        show_remote_cursor: message.OptionMessage_BoolOption.No, // ⚡ 物理关闭受控端远端光标广播！
+        follow_remote_cursor: message.OptionMessage_BoolOption.No,
+        show_my_cursor: message.OptionMessage_BoolOption.No,
       });
       const misc = message.Misc.fromPartial({
         option,
