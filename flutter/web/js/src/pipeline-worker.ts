@@ -839,31 +839,34 @@ self.onmessage = (event: MessageEvent) => {
             modifiers,
           });
           session.sendSecureMessage({ key_event });
+        } else if (code && code.startsWith('Key')) {
+          // ⚡ 1:1 输入法防死锁重构：
+          // 当 Chrome / 输入法激活时，e.key 会被浏览器填入 "Process" (长度为 7)
+          // 绝不能依赖 key.length === 1！必须直接从 code ('KeyN') 中提取小写字母 'n' (110) 下发 chr
+          // 这样无论是模式 A 还是模式 B，远端 Windows 微软拼音/搜狗输入法都能 100% 唤醒拼音候选框！
+          const charCode = code.substring(3).toLowerCase().charCodeAt(0);
+          const key_event = message.KeyEvent.fromPartial({
+            down: Boolean(isDown),
+            chr: charCode,
+            modifiers,
+          });
+          session.sendSecureMessage({ key_event });
+        } else if (code && code.startsWith('Digit')) {
+          const charCode = code.substring(5).charCodeAt(0);
+          const key_event = message.KeyEvent.fromPartial({
+            down: Boolean(isDown),
+            chr: charCode,
+            modifiers,
+          });
+          session.sendSecureMessage({ key_event });
         } else if (key && key.length === 1) {
-          // ⚡ 1:1 官方 common.ts L50-63 原版逻辑：
-          // 字母按键 (a-z) 100% 下发 chr (小写 ASCII 码)，支持 Down (down=true) 和 Up (down=false)
-          // 1. 物理激活远端 Windows 微软拼音/搜狗输入法 (Mode A)，候选框实时弹出拼音！
-          // 2. 物理唤醒 Win+R (运行)、Win+E (资源管理器)、Win+D (显示桌面) 等系统热键，告别大写 E 冲突！
-          const charCode = key.toLowerCase().charCodeAt(0);
-          const isAlpha = (charCode >= 97 && charCode <= 122); // 'a' - 'z'
-
-          if (isAlpha) {
-            const key_event = message.KeyEvent.fromPartial({
-              down: Boolean(isDown),
-              chr: charCode,
-              modifiers,
-            });
-            session.sendSecureMessage({ key_event });
-          } else {
-            // 数字与符号键：KeyDown 时下发 unicode
-            if (!isDown) return;
-            const key_event = message.KeyEvent.fromPartial({
-              down: true,
-              unicode: key.charCodeAt(0),
-              modifiers,
-            });
-            session.sendSecureMessage({ key_event });
-          }
+          if (!isDown) return;
+          const key_event = message.KeyEvent.fromPartial({
+            down: true,
+            unicode: key.charCodeAt(0),
+            modifiers,
+          });
+          session.sendSecureMessage({ key_event });
         } else if (unicode !== undefined) {
           const key_event = message.KeyEvent.fromPartial({
             down: Boolean(isDown),
