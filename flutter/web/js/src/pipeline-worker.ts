@@ -166,7 +166,7 @@ class PeerSession {
   // WebCodecs 硬件加速解码管道
   private decoder: VideoDecoder | null = null;
   private currentCodec: string = "";
-  customFps: number = 30;
+  customFps: number = 6;
   lastFrameTime: number = 0;
 
   // ⚡ 实时质量/遥测监控统计字段 (Diagnostics Telemetry)
@@ -569,15 +569,11 @@ class PeerSession {
         const minInterval = 1000 / fps;
         const delta = this.lastFrameTime > 0 ? (now - this.lastFrameTime) : minInterval;
         if (this.lastFrameTime > 0 && delta < (minInterval - 5)) {
-          console.log(`[FPS-DEBUG][DECODER-DROP] Frame dropped! delta=${delta.toFixed(1)}ms < minInterval=${minInterval.toFixed(1)}ms (customFps=${fps})`);
           videoFrame.close(); // 🛡️ 丢弃帧以卸载主线程与 GPU
           return;
         }
         this.lastFrameTime = now;
         this.decOutCount++;
-        if (fps <= 15) {
-          console.log(`[FPS-DEBUG][DECODER-PASS] Frame rendered! delta=${delta.toFixed(1)}ms >= minInterval=${minInterval.toFixed(1)}ms, decOutCount=${this.decOutCount} (customFps=${fps})`);
-        }
 
         createImageBitmap(videoFrame).then((imageBitmap) => {
           self.postMessage({
@@ -788,7 +784,7 @@ self.onmessage = (event: MessageEvent) => {
       const rawFps = payload?.fps ?? payload?.customFps ?? event.data?.fps ?? payload;
       const targetFps = typeof rawFps !== "undefined" && !isNaN(Number(rawFps)) && Number(rawFps) > 0 ? Number(rawFps) : 60;
       session.customFps = targetFps;
-      console.log(`[FPS-DEBUG][WORKER-MSG] Received ${type} for ${peerId}: rawFps=${rawFps} -> targetFps=${targetFps}, customFps updated to ${session.customFps}`);
+      console.log(`[Worker] Updated QoS limits for ${peerId}: customFps=${session.customFps}`);
 
       // ⚡ 真正下发 OptionMessage.custom_fps 与 NotSet 质量给受控端 Rust 服务端！
       const option = message.OptionMessage.fromPartial({
@@ -798,7 +794,6 @@ self.onmessage = (event: MessageEvent) => {
       });
       const misc = message.Misc.fromPartial({ option, refresh_video: true });
       session.sendSecureMessage({ misc });
-      console.log(`[FPS-DEBUG][WORKER-MSG] OptionMessage(custom_fps=${targetFps}, NotSet) sent to WS for ${peerId}`);
     }
   } else if (type === "TRANSFER_SESSION") {
     const session = activeSessions.get(peerId);
