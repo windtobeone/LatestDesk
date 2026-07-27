@@ -564,14 +564,20 @@ class PeerSession {
 
     this.decoder = new VideoDecoder({
       output: (videoFrame) => {
-        this.decOutCount++;
-        const now = Date.now();
-        const minInterval = 1000 / this.customFps;
-        if (now - this.lastFrameTime < minInterval) {
+        const now = performance.now();
+        const fps = this.customFps || 60;
+        const minInterval = 1000 / fps;
+        const delta = this.lastFrameTime > 0 ? (now - this.lastFrameTime) : minInterval;
+        if (this.lastFrameTime > 0 && delta < (minInterval - 5)) {
+          console.log(`[FPS-DEBUG][DECODER-DROP] Frame dropped! delta=${delta.toFixed(1)}ms < minInterval=${minInterval.toFixed(1)}ms (customFps=${fps})`);
           videoFrame.close(); // 🛡️ 丢弃帧以卸载主线程与 GPU
           return;
         }
         this.lastFrameTime = now;
+        this.decOutCount++;
+        if (fps <= 15) {
+          console.log(`[FPS-DEBUG][DECODER-PASS] Frame rendered! delta=${delta.toFixed(1)}ms >= minInterval=${minInterval.toFixed(1)}ms, decOutCount=${this.decOutCount} (customFps=${fps})`);
+        }
 
         createImageBitmap(videoFrame).then((imageBitmap) => {
           self.postMessage({
@@ -779,18 +785,20 @@ self.onmessage = (event: MessageEvent) => {
   } else if (type === "SET_QOS_LIMIT" || type === "SET_FPS") {
     const session = activeSessions.get(peerId);
     if (session) {
-      const fpsVal = typeof payload === "object" ? (payload.fps || payload.customFps) : payload;
-      const targetFps = Number(fpsVal) || 60;
+      const rawFps = payload?.fps ?? payload?.customFps ?? event.data?.fps ?? payload;
+      const targetFps = typeof rawFps !== "undefined" && !isNaN(Number(rawFps)) && Number(rawFps) > 0 ? Number(rawFps) : 60;
       session.customFps = targetFps;
-      console.log(`[Worker] Updated QoS limits for ${peerId}: customFps=${session.customFps}`);
+      console.log(`[FPS-DEBUG][WORKER-MSG] Received ${type} for ${peerId}: rawFps=${rawFps} -> targetFps=${targetFps}, customFps updated to ${session.customFps}`);
 
-      // ⚡ 真正下发 OptionMessage.custom_fps 与 Balanced 码率给受控端 Rust 服务端！
+      // ⚡ 真正下发 OptionMessage.custom_fps 与 NotSet 质量给受控端 Rust 服务端！
       const option = message.OptionMessage.fromPartial({
         custom_fps: targetFps,
-        image_quality: message.ImageQuality.Balanced,
+        image_quality: message.ImageQuality.NotSet,
+        custom_image_quality: 50 << 8,
       });
-      const misc = message.Misc.fromPartial({ option });
+      const misc = message.Misc.fromPartial({ option, refresh_video: true });
       session.sendSecureMessage({ misc });
+      console.log(`[FPS-DEBUG][WORKER-MSG] OptionMessage(custom_fps=${targetFps}, NotSet) sent to WS for ${peerId}`);
     }
   } else if (type === "TRANSFER_SESSION") {
     const session = activeSessions.get(peerId);

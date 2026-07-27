@@ -1,5 +1,6 @@
 import Connection from "./connection";
 import _sodium from "libsodium-wrappers";
+import * as message from "./message";
 import { CursorData } from "./message";
 import { loadVp9 } from "./codec";
 import { checkIfRetry, version } from "./gen_js_from_hbb";
@@ -514,9 +515,23 @@ window.setByName = (name, value, value2) => {
     case 'custom_image_quality':
     case 'custom-fps':
       if (curConn) {
+        console.log(`[FPS-DEBUG][BRIDGE] setByName called with name=${name}, value=${value}`);
         curConn.setOption(name, value);
         if (curConn.getImageQuality() === 'custom') {
+          console.log(`[FPS-DEBUG][BRIDGE] curConn imageQuality is custom, calling setImageQuality('custom')`);
           curConn.setImageQuality('custom');
+        } else if (name === 'custom-fps') {
+          const fps = parseInt(value);
+          if (!isNaN(fps) && fps > 0) {
+            console.log(`[FPS-DEBUG][BRIDGE] Sending OptionMessage.custom_fps=${fps} to WS`);
+            const option = message.OptionMessage.fromPartial({
+              custom_fps: fps,
+              image_quality: message.ImageQuality.NotSet,
+              custom_image_quality: (parseInt(curConn.getOption("custom_image_quality") || 50)) << 8,
+            });
+            const misc = message.Misc.fromPartial({ option, refresh_video: true });
+            curConn._ws?.sendMessage({ misc });
+          }
         }
       }
       break;
