@@ -14,6 +14,7 @@ export default class Websock {
   _uri: string;
   _isRendezvous: boolean;
   bytesReceived: number = 0;
+  private _pendingSends: Function[] = [];
 
   constructor(uri: string, isRendezvous: boolean = true) {
     this._eventHandlers = {
@@ -25,7 +26,7 @@ export default class Websock {
     this._uri = uri;
     this._status = "";
     this._buf = [];
-    console.log("FFI WebSock connecting to:", uri);
+    console.log("🔍 [RUSTDESK-WT:WS] FFI WebSock connecting to:", uri, "| isRendezvous:", isRendezvous);
     this._websocket = new WebSocket(uri);
     this._websocket.onmessage = this._recv_message.bind(this);
     this._websocket.binaryType = "arraybuffer";
@@ -41,24 +42,47 @@ export default class Websock {
     this._secretKey = [key, 0, 0];
   }
 
-  sendMessage(json: message.DeepPartial<message.Message>) {
-    let data = message.Message.encode(
-      message.Message.fromPartial(json)
-    ).finish();
-    let k = this._secretKey;
-    if (k) {
-      k[1] += 1;
-      data = globals.encrypt(data, k[1], k[0]);
+  private _safeSend(sendFn: () => void) {
+    if (this._websocket && this._websocket.readyState === WebSocket.OPEN) {
+      sendFn();
+    } else {
+      console.warn("⚠️ [RUSTDESK-WT:WS] WebSocket not OPEN yet (state:", this._websocket?.readyState, "). Queueing send until OPEN...");
+      this._pendingSends.push(sendFn);
     }
-    this._websocket.send(data);
+  }
+
+  private _flushPendingSends() {
+    if (this._pendingSends.length > 0) {
+      console.log("🚀 [RUSTDESK-WT:WS] Flushing", this._pendingSends.length, "pending queued sends...");
+      const pending = [...this._pendingSends];
+      this._pendingSends = [];
+      pending.forEach(fn => fn());
+    }
+  }
+
+  sendMessage(json: message.DeepPartial<message.Message>) {
+    this._safeSend(() => {
+      let data = message.Message.encode(
+        message.Message.fromPartial(json)
+      ).finish();
+      let k = this._secretKey;
+      if (k) {
+        k[1] += 1;
+        data = globals.encrypt(data, k[1], k[0]);
+      }
+      console.log("📤 [RUSTDESK-WT:WS] sendMessage | size:", data.length, "bytes | payload:", json);
+      this._websocket.send(data);
+    });
   }
 
   sendRendezvous(data: rendezvous.DeepPartial<rendezvous.RendezvousMessage>) {
-    this._websocket.send(
-      rendezvous.RendezvousMessage.encode(
+    this._safeSend(() => {
+      const payload = rendezvous.RendezvousMessage.encode(
         rendezvous.RendezvousMessage.fromPartial(data)
-      ).finish()
-    );
+      ).finish();
+      console.log("📤 [RUSTDESK-WT:WS] sendRendezvous | size:", payload.length, "bytes | payload:", data);
+      this._websocket.send(payload);
+    });
   }
 
   parseMessage(data: Uint8Array) {
@@ -88,25 +112,20 @@ export default class Websock {
       this._websocket.onopen = () => {
         this._latency = new Date().getTime() - this._latency;
         this._status = "open";
-        console.debug(">> WebSock.onopen");
+        console.log("🎉 [RUSTDESK-WT:WS] WebSock connected in", this._latency, "ms to:", this._uri);
         if (this._websocket?.protocol) {
           console.info(
             "Server choose sub-protocol: " + this._websocket.protocol
           );
         }
 
+        this._flushPendingSends();
         this._eventHandlers.open();
-        console.info("WebSock.onopen");
         resolve(this);
       };
       this._websocket.onclose = (e) => {
-        if (this._status == "open") {
-          // e.code 1000 means that the connection was closed normally.
-          //
-        }
         this._status = e;
-        console.error("WebSock.onclose: ");
-        console.error(e);
+        console.error("❌ [RUSTDESK-WT:WS] WebSock.onclose:", e);
         this._eventHandlers.close(e);
         reject("Reset by the peer");
       };
@@ -116,8 +135,7 @@ export default class Websock {
           return;
         }
         this._status = e;
-        console.error("WebSock.onerror: ")
-        console.error(e);
+        console.error("❌ [RUSTDESK-WT:WS] WebSock.onerror:", e);
         this._eventHandlers.error(e);
       };
     });
@@ -132,8 +150,9 @@ export default class Websock {
       tm0: number
     ) => {
       if (this._buf.length) {
-        resolve(this._buf[0]);
-        this._buf.splice(0, 1);
+        const item = this._buf.shift()!;
+        console.log("📥 [RUSTDESK-WT:WS] next() dequeued message:", item);
+        resolve(item);
       } else {
         if (this._status != "open") {
           reject(this._status);
@@ -158,7 +177,7 @@ export default class Websock {
         this._websocket.readyState === WebSocket.OPEN ||
         this._websocket.readyState === WebSocket.CONNECTING
       ) {
-        console.info("Closing WebSocket connection");
+        console.info("🔒 [RUSTDESK-WT:WS] Closing WebSocket connection");
         this._websocket.close();
       }
 
@@ -175,12 +194,12 @@ export default class Websock {
         k[2] += 1;
         bytes = globals.decrypt(bytes, k[2], k[0]);
       }
-      this._buf.push(
-        this._isRendezvous
-          ? this.parseRendezvous(bytes)
-          : this.parseMessage(bytes)
-      );
+      const parsed = this._isRendezvous
+        ? this.parseRendezvous(bytes)
+        : this.parseMessage(bytes);
+      console.log("📥 [RUSTDESK-WT:WS] Received packet | size:", e.data.byteLength, "bytes | parsed:", parsed);
+      this._buf.push(parsed);
+      this._eventHandlers.message(parsed);
     }
-    this._eventHandlers.message(e.data);
   }
 }

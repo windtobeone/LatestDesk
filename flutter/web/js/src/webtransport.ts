@@ -49,6 +49,7 @@ export default class WebTransportSocket {
     this._isRendezvous = isRendezvous;
     this._latency = new Date().getTime();
     this._buf = [];
+    console.log(`🔍 [RUSTDESK-WT] Socket Created | Target WS: ${wsUri} | Target WT: ${this._uri} | isRendezvous: ${isRendezvous}`);
   }
 
   public status(): string {
@@ -62,17 +63,17 @@ export default class WebTransportSocket {
   async open(timeoutMs: number = 12000): Promise<WebTransportSocket> {
     // Rendezvous signals (hbbs) go over WebSocket (21118). Relay audio/video data (hbbr) goes over HTTP/3 WebTransport (4433).
     if (this._isRendezvous) {
-      console.log("ℹ️ [WebTransport] Rendezvous signal socket, routing via WebSocket to hbbs (21118)...");
+      console.log(`ℹ️ [RUSTDESK-WT] Rendezvous signal socket -> Routing via WebSocket fallback to hbbs signal server (21118)...`);
       return this._initFallback();
     }
 
     if (typeof (globalThis as any).WebTransport === 'undefined') {
-      console.warn("⚠️ [WebTransport] Browser does not support WebTransport API. Falling back to WebSocket (0ms)...");
+      console.warn("⚠️ [RUSTDESK-WT] Browser does not support WebTransport API. Falling back to WebSocket (0ms)...");
       return this._initFallback();
     }
 
     try {
-      console.log(`🚀 [WebTransport] Connecting Relay data engine to HTTP/3 endpoint: ${this._uri}`);
+      console.log(`🚀 [RUSTDESK-WT] Connecting Relay data engine to HTTP/3 endpoint: ${this._uri}`);
       const options: any = {
         serverCertificateHashes: [{
           algorithm: "sha-256",
@@ -92,7 +93,7 @@ export default class WebTransportSocket {
 
       this._latency = new Date().getTime() - this._latency;
       this._status = "open";
-      console.log(`🎉🎉🎉 [WebTransport] Relay connected successfully over HTTP/3 UDP in ${this._latency}ms!`);
+      console.log(`🎉🎉🎉 [RUSTDESK-WT] Relay connected successfully over HTTP/3 UDP in ${this._latency}ms!`);
 
       const bidiStream = await this._wt.createBidirectionalStream();
       this._writer = bidiStream.writable.getWriter();
@@ -104,19 +105,32 @@ export default class WebTransportSocket {
       return this;
 
     } catch (err) {
-      console.warn(`⚠️ [WebTransport] Handshake failed (${err}). Triggering 0ms WebSocket fallback...`);
+      console.warn(`⚠️ [RUSTDESK-WT] Handshake failed (${err}). Triggering 0ms WebSocket fallback...`);
       return this._initFallback();
     }
   }
 
   private async _initFallback(): Promise<WebTransportSocket> {
     this._usingFallback = true;
+    console.log(`🔄 [RUSTDESK-WT] Initializing WebSocket fallback for URI: ${this._wsUri} (isRendezvous: ${this._isRendezvous})`);
     this._fallbackWs = new Websock(this._wsUri, this._isRendezvous);
     
-    this._fallbackWs.on("open", () => this._eventHandlers.open());
-    this._fallbackWs.on("message", (msg: any) => this._eventHandlers.message(msg));
-    this._fallbackWs.on("close", (err: any) => this._eventHandlers.close(err));
-    this._fallbackWs.on("error", (err: any) => this._eventHandlers.error(err));
+    this._fallbackWs.on("open", () => {
+      console.log(`🎉 [RUSTDESK-WT] Fallback WebSocket OPENED | URI: ${this._wsUri}`);
+      this._eventHandlers.open();
+    });
+    this._fallbackWs.on("message", (msg: any) => {
+      console.log(`📥 [RUSTDESK-WT] Fallback WebSocket MESSAGE received:`, msg);
+      this._eventHandlers.message(msg);
+    });
+    this._fallbackWs.on("close", (err: any) => {
+      console.warn(`🔒 [RUSTDESK-WT] Fallback WebSocket CLOSED:`, err);
+      this._eventHandlers.close(err);
+    });
+    this._fallbackWs.on("error", (err: any) => {
+      console.error(`❌ [RUSTDESK-WT] Fallback WebSocket ERROR:`, err);
+      this._eventHandlers.error(err);
+    });
 
     await this._fallbackWs.open();
     return this;
@@ -124,9 +138,13 @@ export default class WebTransportSocket {
 
   private async _startReadLoop() {
     try {
+      console.log(`🔄 [RUSTDESK-WT] WebTransport Read Loop started.`);
       while (this._reader) {
         const { value, done } = await this._reader.read();
-        if (done) break;
+        if (done) {
+          console.log(`🔒 [RUSTDESK-WT] WebTransport Stream done.`);
+          break;
+        }
         if (value) {
           this.bytesReceived += value.length;
           this._recv_message_bytes(new Uint8Array(value));
@@ -134,7 +152,7 @@ export default class WebTransportSocket {
         }
       }
     } catch (e) {
-      console.error("❌ [WebTransport] Read loop error:", e);
+      console.error("❌ [RUSTDESK-WT] WebTransport Read loop error:", e);
       this._eventHandlers.error(e);
     } finally {
       this._eventHandlers.close();
@@ -152,9 +170,10 @@ export default class WebTransportSocket {
       const parsed = this._isRendezvous
         ? this.parseRendezvous(payload)
         : this.parseMessage(payload);
+      console.log(`📥 [RUSTDESK-WT] Received WebTransport packet | size: ${bytes.length} bytes | parsed:`, parsed);
       this._buf.push(parsed);
     } catch (e) {
-      console.error("❌ [WebTransport] Error parsing protobuf payload:", e);
+      console.error("❌ [RUSTDESK-WT] Error parsing protobuf payload:", e);
     }
   }
 
@@ -167,6 +186,7 @@ export default class WebTransportSocket {
   }
 
   setSecretKey(key: Uint8Array) {
+    console.log("🔑 [RUSTDESK-WT] Secret Key set.");
     this._secretKey = [key, 0, 0];
     if (this._fallbackWs) {
       this._fallbackWs.setSecretKey(key);
@@ -174,6 +194,7 @@ export default class WebTransportSocket {
   }
 
   async sendMessage(json: message.DeepPartial<message.Message>) {
+    console.log(`📤 [RUSTDESK-WT] sendMessage | usingFallback: ${this._usingFallback} | payload:`, json);
     if (this._fallbackWs) {
       return this._fallbackWs.sendMessage(json);
     }
@@ -189,6 +210,7 @@ export default class WebTransportSocket {
   }
 
   async sendRendezvous(data: rendezvous.DeepPartial<rendezvous.RendezvousMessage>) {
+    console.log(`📤 [RUSTDESK-WT] sendRendezvous | usingFallback: ${this._usingFallback} | payload:`, data);
     if (this._fallbackWs) {
       return this._fallbackWs.sendRendezvous(data);
     }
@@ -209,8 +231,9 @@ export default class WebTransportSocket {
       tm0: number
     ) => {
       if (this._buf.length) {
-        resolve(this._buf[0]);
-        this._buf.splice(0, 1);
+        const item = this._buf.shift()!;
+        console.log(`📥 [RUSTDESK-WT] next() dequeued message:`, item);
+        resolve(item);
       } else {
         if (this._status !== "open") {
           reject(this._status || "Connection closed");
@@ -251,6 +274,7 @@ export default class WebTransportSocket {
   }
 
   close() {
+    console.log(`🔒 [RUSTDESK-WT] WebTransportSocket close() called.`);
     this._status = "";
     if (this._fallbackWs) {
       this._fallbackWs.close();
