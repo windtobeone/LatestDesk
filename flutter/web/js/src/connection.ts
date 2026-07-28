@@ -206,10 +206,16 @@ export default class Connection {
     this._ws = ws;
     this._id = id;
     console.log(
-      new Date() + ": Connecting to rendezvous server: " + uri + ", for " + id
+      `🚀 [RUSTDESK-WT:FLOW] Step 1/6: Initiating connection to Rendezvous Server: ${uri} for target ID: ${id}`
     );
-    await ws.open();
-    console.log(new Date() + ": Connected to rendezvous server");
+    try {
+      await ws.open();
+      console.log(`✅ [RUSTDESK-WT:FLOW] Step 2/6: Rendezvous Socket OPENED! Preparing PunchHoleRequest...`);
+    } catch (openErr) {
+      console.error(`❌ [RUSTDESK-WT:FLOW] Step 1/6 FAILED: Could not open Rendezvous Socket to ${uri}:`, openErr);
+      this.msgbox("error", "Error", "Failed to connect to rendezvous server");
+      return;
+    }
     const conn_type = this.connType;
     const nat_type = rendezvous.NatType.SYMMETRIC;
     const punch_hole_request = rendezvous.PunchHoleRequest.fromPartial({
@@ -219,13 +225,26 @@ export default class Connection {
       nat_type,
       token: localStorage.getItem("access_token") || undefined,
     });
+    console.log(`📤 [RUSTDESK-WT:FLOW] Step 2/6 Sending PunchHoleRequest:`, punch_hole_request);
     ws.sendRendezvous({ punch_hole_request });
-    const msg = (await ws.next()) as rendezvous.RendezvousMessage;
+    
+    console.log(`⏳ [RUSTDESK-WT:FLOW] Step 3/6: Waiting for RendezvousMessage next() response from hbbs...`);
+    let msg: rendezvous.RendezvousMessage;
+    try {
+      msg = (await ws.next()) as rendezvous.RendezvousMessage;
+      console.log(`📥 [RUSTDESK-WT:FLOW] Step 3/6 RECEIVED RendezvousMessage:`, msg);
+    } catch (nextErr) {
+      console.error(`❌ [RUSTDESK-WT:FLOW] Step 3/6 FAILED: Timeout or disconnect while waiting for RendezvousMessage:`, nextErr);
+      this.msgbox("error", "Error", "No response from rendezvous server");
+      ws.close();
+      return;
+    }
     ws.close();
-    console.log(new Date() + ": Got relay response");
+
     const phr = msg.punch_hole_response;
     const rr = msg.relay_response;
     if (phr) {
+      console.warn(`⚠️ [RUSTDESK-WT:FLOW] Got PunchHoleResponse:`, phr);
       if (phr?.other_failure) {
         this.msgbox("error", "Error", phr?.other_failure);
         return;
@@ -247,11 +266,14 @@ export default class Connection {
         }
       }
     } else if (rr) {
+      console.log(`🎉 [RUSTDESK-WT:FLOW] Step 3/6 SUCCESS! Got RelayResponse:`, rr);
       if (!rr.version) {
         this.msgbox("error", "Error", "Remote version is low, not support web");
         return;
       }
       await this.connectRelay(rr);
+    } else {
+      console.error(`❌ [RUSTDESK-WT:FLOW] Step 3/6 UNKNOWN: RendezvousMessage contained neither phr nor rr:`, msg);
     }
   }
 
@@ -264,18 +286,28 @@ export default class Connection {
       uri = getDefaultUri(true);
     }
     const uuid = rr.uuid;
-    console.log(new Date() + ": Connecting to relay server: " + uri);
+    console.log(`🚀 [RUSTDESK-WT:FLOW] Step 4/6: Connecting to Relay server: ${uri}`);
     const ws = new WebTransportSocket(uri, false) as any;
-    await ws.open();
-    console.log(new Date() + ": Connected to relay server");
+    try {
+      await ws.open();
+      console.log(`✅ [RUSTDESK-WT:FLOW] Step 4/6 Relay Socket OPENED!`);
+    } catch (relayOpenErr) {
+      console.error(`❌ [RUSTDESK-WT:FLOW] Step 4/6 FAILED: Relay open failed:`, relayOpenErr);
+      this.msgbox("error", "Error", "Failed to connect to relay server");
+      return;
+    }
     this._ws = ws;
     const request_relay = rendezvous.RequestRelay.fromPartial({
       licence_key: localStorage.getItem("key") || undefined,
       uuid,
       conn_type: this.connType,
     });
+    console.log(`📤 [RUSTDESK-WT:FLOW] Step 5/6: Sending RequestRelay:`, request_relay);
     ws.sendRendezvous({ request_relay });
+
+    console.log(`🔑 [RUSTDESK-WT:FLOW] Step 6/6: Starting Sodium encryption handshake (secure) and msgLoop()...`);
     const secure = (await this.secure(pk)) || false;
+    console.log(`🎉 [RUSTDESK-WT:FLOW] Step 6/6 Encryption secure state: ${secure}. Triggering connection_ready event...`);
     globals.pushEvent("connection_ready", { secure, direct: false });
     await this.msgLoop();
   }
