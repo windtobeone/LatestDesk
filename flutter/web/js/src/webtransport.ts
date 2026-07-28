@@ -60,13 +60,19 @@ export default class WebTransportSocket {
   }
 
   async open(timeoutMs: number = 12000): Promise<WebTransportSocket> {
+    // Rendezvous signals (hbbs) go over WebSocket (21118). Relay audio/video data (hbbr) goes over HTTP/3 WebTransport (4433).
+    if (this._isRendezvous) {
+      console.log("ℹ️ [WebTransport] Rendezvous signal socket, routing via WebSocket to hbbs (21118)...");
+      return this._initFallback();
+    }
+
     if (typeof (globalThis as any).WebTransport === 'undefined') {
       console.warn("⚠️ [WebTransport] Browser does not support WebTransport API. Falling back to WebSocket (0ms)...");
       return this._initFallback();
     }
 
     try {
-      console.log(`🚀 [WebTransport] Connecting to HTTP/3 endpoint: ${this._uri}`);
+      console.log(`🚀 [WebTransport] Connecting Relay data engine to HTTP/3 endpoint: ${this._uri}`);
       const options: any = {
         serverCertificateHashes: [{
           algorithm: "sha-256",
@@ -86,7 +92,7 @@ export default class WebTransportSocket {
 
       this._latency = new Date().getTime() - this._latency;
       this._status = "open";
-      console.log(`🎉🎉🎉 [WebTransport] Connected successfully over HTTP/3 UDP in ${this._latency}ms!`);
+      console.log(`🎉🎉🎉 [WebTransport] Relay connected successfully over HTTP/3 UDP in ${this._latency}ms!`);
 
       const bidiStream = await this._wt.createBidirectionalStream();
       this._writer = bidiStream.writable.getWriter();
