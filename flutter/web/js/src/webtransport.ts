@@ -60,7 +60,7 @@ export default class WebTransportSocket {
     return this._usingFallback;
   }
 
-  async open(timeoutMs: number = 12000): Promise<WebTransportSocket> {
+  async open(timeoutMs: number = 1500): Promise<WebTransportSocket> {
     // Rendezvous signals (hbbs) go over WebSocket (21118). Relay audio/video data (hbbr) goes over HTTP/3 WebTransport (4433) with 0ms WebSocket fallback (21119).
     if (this._isRendezvous) {
       console.log(`ℹ️ [RUSTDESK-WT] Rendezvous signal socket -> Routing via WebSocket fallback to hbbs signal server (21118)...`);
