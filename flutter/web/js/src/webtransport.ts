@@ -1,6 +1,7 @@
 import Websock from "./websock";
 import * as message from "./message.js";
 import * as rendezvous from "./rendezvous.js";
+import * as globals from "./globals";
 
 type Keys = "message" | "open" | "close" | "error";
 
@@ -33,10 +34,8 @@ export default class WebTransportSocket {
   private _wsUri: string;
   public bytesReceived: number = 0;
   private _usingFallback: boolean = false;
-
-  public status(): string {
-    return this._status;
-  }
+  private _buf: (rendezvous.RendezvousMessage | message.Message)[] = [];
+  private _secretKey: [Uint8Array, number, number] | undefined;
 
   constructor(wsUri: string, isRendezvous: boolean = true) {
     this._eventHandlers = {
@@ -49,6 +48,11 @@ export default class WebTransportSocket {
     this._uri = getWebTransportUri(wsUri);
     this._isRendezvous = isRendezvous;
     this._latency = new Date().getTime();
+    this._buf = [];
+  }
+
+  public status(): string {
+    return this._status;
   }
 
   public isUsingFallback(): boolean {
@@ -105,7 +109,7 @@ export default class WebTransportSocket {
     
     this._fallbackWs.on("open", () => this._eventHandlers.open());
     this._fallbackWs.on("message", (msg: any) => this._eventHandlers.message(msg));
-    this._fallbackWs.on("close", () => this._eventHandlers.close());
+    this._fallbackWs.on("close", (err: any) => this._eventHandlers.close(err));
     this._fallbackWs.on("error", (err: any) => this._eventHandlers.error(err));
 
     await this._fallbackWs.open();
@@ -119,6 +123,7 @@ export default class WebTransportSocket {
         if (done) break;
         if (value) {
           this.bytesReceived += value.length;
+          this._recv_message_bytes(new Uint8Array(value));
           this._eventHandlers.message(value);
         }
       }
@@ -130,7 +135,33 @@ export default class WebTransportSocket {
     }
   }
 
+  private _recv_message_bytes(bytes: Uint8Array) {
+    let payload = bytes;
+    const k = this._secretKey;
+    if (k) {
+      k[2] += 1;
+      payload = globals.decrypt(payload, k[2], k[0]);
+    }
+    try {
+      const parsed = this._isRendezvous
+        ? this.parseRendezvous(payload)
+        : this.parseMessage(payload);
+      this._buf.push(parsed);
+    } catch (e) {
+      console.error("❌ [WebTransport] Error parsing protobuf payload:", e);
+    }
+  }
+
+  parseMessage(data: Uint8Array) {
+    return message.Message.decode(data);
+  }
+
+  parseRendezvous(data: Uint8Array) {
+    return rendezvous.RendezvousMessage.decode(data);
+  }
+
   setSecretKey(key: Uint8Array) {
+    this._secretKey = [key, 0, 0];
     if (this._fallbackWs) {
       this._fallbackWs.setSecretKey(key);
     }
@@ -140,7 +171,12 @@ export default class WebTransportSocket {
     if (this._fallbackWs) {
       return this._fallbackWs.sendMessage(json);
     }
-    const data = message.Message.encode(message.Message.fromPartial(json)).finish();
+    let data = message.Message.encode(message.Message.fromPartial(json)).finish();
+    const k = this._secretKey;
+    if (k) {
+      k[1] += 1;
+      data = globals.encrypt(data, k[1], k[0]);
+    }
     if (this._writer) {
       await this._writer.write(data);
     }
@@ -154,6 +190,37 @@ export default class WebTransportSocket {
     if (this._writer) {
       await this._writer.write(payload);
     }
+  }
+
+  async next(timeout = 12000): Promise<rendezvous.RendezvousMessage | message.Message> {
+    if (this._fallbackWs) {
+      return this._fallbackWs.next(timeout);
+    }
+
+    const func = (
+      resolve: (value: rendezvous.RendezvousMessage | message.Message) => void,
+      reject: (reason: any) => void,
+      tm0: number
+    ) => {
+      if (this._buf.length) {
+        resolve(this._buf[0]);
+        this._buf.splice(0, 1);
+      } else {
+        if (this._status !== "open") {
+          reject(this._status || "Connection closed");
+          return;
+        }
+        if (new Date().getTime() > tm0 + timeout) {
+          reject("Timeout");
+        } else {
+          setTimeout(() => func(resolve, reject, tm0), 1);
+        }
+      }
+    };
+
+    return new Promise((resolve, reject) => {
+      func(resolve, reject, new Date().getTime());
+    });
   }
 
   latency(): number {
@@ -178,6 +245,7 @@ export default class WebTransportSocket {
   }
 
   close() {
+    this._status = "";
     if (this._fallbackWs) {
       this._fallbackWs.close();
       return;
