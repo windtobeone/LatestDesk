@@ -61,7 +61,7 @@ export default class WebTransportSocket {
   }
 
   async open(timeoutMs: number = 12000): Promise<WebTransportSocket> {
-    // Rendezvous signals (hbbs) go over WebSocket (21118). Relay audio/video data (hbbr) goes over HTTP/3 WebTransport (4433).
+    // Rendezvous signals (hbbs) go over WebSocket (21118). Relay audio/video data (hbbr) goes over HTTP/3 WebTransport (4433) with 0ms WebSocket fallback (21119).
     if (this._isRendezvous) {
       console.log(`ℹ️ [RUSTDESK-WT] Rendezvous signal socket -> Routing via WebSocket fallback to hbbs signal server (21118)...`);
       return this._initFallback();
@@ -105,18 +105,30 @@ export default class WebTransportSocket {
       return this;
 
     } catch (err) {
-      console.warn(`⚠️ [RUSTDESK-WT] Handshake failed (${err}). Triggering 0ms WebSocket fallback...`);
+      console.warn(`⚠️ [RUSTDESK-WT] QUIC WebTransport handshake failed (${err}). Triggering 0ms WebSocket fallback...`);
       return this._initFallback();
     }
   }
 
   private async _initFallback(): Promise<WebTransportSocket> {
+    if (this._usingFallback) return this;
     this._usingFallback = true;
-    console.log(`🔄 [RUSTDESK-WT] Initializing WebSocket fallback for URI: ${this._wsUri} (isRendezvous: ${this._isRendezvous})`);
+    console.log(`🔄 [RUSTDESK-WT] Dual-Track Fallback Activated -> Switching to WebSocket: ${this._wsUri} (isRendezvous: ${this._isRendezvous})`);
+    
+    // Clean up any failed QUIC handles
+    if (this._wt) {
+      try { this._wt.close(); } catch (e) {}
+      this._wt = null;
+    }
+
     this._fallbackWs = new Websock(this._wsUri, this._isRendezvous);
+    if (this._secretKey) {
+      this._fallbackWs.setSecretKey(this._secretKey[0]);
+    }
     
     this._fallbackWs.on("open", () => {
       console.log(`🎉 [RUSTDESK-WT] Fallback WebSocket OPENED | URI: ${this._wsUri}`);
+      this._status = "open";
       this._eventHandlers.open();
     });
     this._fallbackWs.on("message", (msg: any) => {
@@ -152,10 +164,10 @@ export default class WebTransportSocket {
         }
       }
     } catch (e) {
-      console.error("❌ [RUSTDESK-WT] WebTransport Read loop error:", e);
-      this._eventHandlers.error(e);
-    } finally {
-      this._eventHandlers.close();
+      console.warn("⚠️ [RUSTDESK-WT] WebTransport Stream read interrupted, triggering dual-track WebSocket fallback:", e);
+      if (!this._usingFallback) {
+        this._initFallback();
+      }
     }
   }
 
@@ -195,33 +207,47 @@ export default class WebTransportSocket {
 
   async sendMessage(json: message.DeepPartial<message.Message>) {
     console.log(`📤 [RUSTDESK-WT] sendMessage | usingFallback: ${this._usingFallback} | payload:`, json);
-    if (this._fallbackWs) {
-      return this._fallbackWs.sendMessage(json);
+    if (this._usingFallback || !this._writer) {
+      if (!this._usingFallback) {
+        await this._initFallback();
+      }
+      return this._fallbackWs?.sendMessage(json);
     }
-    let data = message.Message.encode(message.Message.fromPartial(json)).finish();
-    const k = this._secretKey;
-    if (k) {
-      k[1] += 1;
-      data = globals.encrypt(data, k[1], k[0]);
-    }
-    if (this._writer) {
+    try {
+      let data = message.Message.encode(message.Message.fromPartial(json)).finish();
+      const k = this._secretKey;
+      if (k) {
+        k[1] += 1;
+        data = globals.encrypt(data, k[1], k[0]);
+      }
       await this._writer.write(data);
+    } catch (err) {
+      console.warn("⚠️ [RUSTDESK-WT] sendMessage write failed over QUIC, switching to WebSocket fallback:", err);
+      await this._initFallback();
+      return this._fallbackWs?.sendMessage(json);
     }
   }
 
   async sendRendezvous(data: rendezvous.DeepPartial<rendezvous.RendezvousMessage>) {
     console.log(`📤 [RUSTDESK-WT] sendRendezvous | usingFallback: ${this._usingFallback} | payload:`, data);
-    if (this._fallbackWs) {
-      return this._fallbackWs.sendRendezvous(data);
+    if (this._usingFallback || !this._writer) {
+      if (!this._usingFallback) {
+        await this._initFallback();
+      }
+      return this._fallbackWs?.sendRendezvous(data);
     }
-    const payload = rendezvous.RendezvousMessage.encode(rendezvous.RendezvousMessage.fromPartial(data)).finish();
-    if (this._writer) {
+    try {
+      const payload = rendezvous.RendezvousMessage.encode(rendezvous.RendezvousMessage.fromPartial(data)).finish();
       await this._writer.write(payload);
+    } catch (err) {
+      console.warn("⚠️ [RUSTDESK-WT] sendRendezvous write failed over QUIC, switching to WebSocket fallback:", err);
+      await this._initFallback();
+      return this._fallbackWs?.sendRendezvous(data);
     }
   }
 
   async next(timeout = 12000): Promise<rendezvous.RendezvousMessage | message.Message> {
-    if (this._fallbackWs) {
+    if (this._usingFallback && this._fallbackWs) {
       return this._fallbackWs.next(timeout);
     }
 
@@ -235,6 +261,10 @@ export default class WebTransportSocket {
         console.log(`📥 [RUSTDESK-WT] next() dequeued message:`, item);
         resolve(item);
       } else {
+        if (this._usingFallback && this._fallbackWs) {
+          this._fallbackWs.next(timeout).then(resolve).catch(reject);
+          return;
+        }
         if (this._status !== "open") {
           reject(this._status || "Connection closed");
           return;
