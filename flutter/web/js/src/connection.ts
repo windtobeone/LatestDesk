@@ -1,4 +1,5 @@
 import Websock from "./websock";
+import WebTransportSocket from "./webtransport";
 import * as message from "./message.js";
 import * as rendezvous from "./rendezvous.js";
 import { loadVp9 } from "./codec";
@@ -201,7 +202,7 @@ export default class Connection {
     }, 1);
     this.loadVideoDecoder();
     const uri = getDefaultUri();
-    const ws = new Websock(uri, true);
+    const ws = new WebTransportSocket(uri, true) as any;
     this._ws = ws;
     this._id = id;
     console.log(
@@ -264,7 +265,7 @@ export default class Connection {
     }
     const uuid = rr.uuid;
     console.log(new Date() + ": Connecting to relay server: " + uri);
-    const ws = new Websock(uri, false);
+    const ws = new WebTransportSocket(uri, false) as any;
     await ws.open();
     console.log(new Date() + ": Connected to relay server");
     this._ws = ws;
@@ -427,8 +428,8 @@ export default class Connection {
           console.error(e);
         }
         // globals.pushEvent("clipboard", cb);
-      } else if (msg?.back_notification) {
-        const bn = msg.back_notification;
+      } else if ((msg as any)?.back_notification) {
+        const bn = (msg as any).back_notification;
         console.log("[JS] Received back_notification:", JSON.stringify(bn));
         if (bn.privacy_mode_state !== undefined) {
           const state = bn.privacy_mode_state;
@@ -1315,7 +1316,7 @@ function testDelay() {
   var nearest = "";
   HOSTS.forEach((host) => {
     const now = new Date().getTime();
-    new Websock(getrUriFromRs(host), true).open().then(() => {
+    new WebTransportSocket(getrUriFromRs(host), true).open().then(() => {
       console.log("latency of " + host + ": " + (new Date().getTime() - now));
       if (!nearest) {
         HOST = host;
