@@ -315,13 +315,16 @@ impl RendezvousMediator {
     pub async fn start_all() {
         crate::test_nat_type();
         if config::is_outgoing_only() {
-            let host = Config::get_rendezvous_server();
-            if !host.is_empty() {
-                tokio::spawn(async move {
-                    if let Err(e) = crate::outgoing_prober::start_prober(&host).await {
-                        log::error!("Outgoing prober error: {}", e);
-                    }
-                });
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                let host = Config::get_rendezvous_server();
+                if !host.is_empty() {
+                    tokio::spawn(async move {
+                        if let Err(e) = crate::outgoing_prober::start_prober(&host).await {
+                            log::error!("Outgoing prober error: {}", e);
+                        }
+                    });
+                }
             }
             loop {
                 sleep(1.).await;
