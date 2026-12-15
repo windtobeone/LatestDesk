@@ -151,18 +151,19 @@ def generate_icons(logo_base64_str, app_name, target_dir="."):
         print("Skip: flutter/assets directory not found.")
 
     # ==========================================
-    # 6. Android launcher and notification icons
+    # 6. Android launcher, adaptive foreground, and notification icons
     # ==========================================
+    # (legacy_launcher_px, status_icon_px, adaptive_foreground_px [108dp spec])
     android_sizes = {
-        "mipmap-mdpi": (48, "24x24"),
-        "mipmap-hdpi": (72, "36x36"),
-        "mipmap-xhdpi": (96, "48x48"),
-        "mipmap-xxhdpi": (144, "72x72"),
-        "mipmap-xxxhdpi": (192, "96x96")
+        "mipmap-mdpi": (48, 24, 108),
+        "mipmap-hdpi": (72, 36, 162),
+        "mipmap-xhdpi": (96, 48, 216),
+        "mipmap-xxhdpi": (144, 72, 324),
+        "mipmap-xxxhdpi": (192, 96, 432),
     }
     android_base_path = os.path.join(target_dir, "flutter", "android", "app", "src", "main", "res")
     if os.path.exists(android_base_path):
-        for folder, (launcher_size, stat_size_str) in android_sizes.items():
+        for folder, (launcher_size, stat_size, fg_size) in android_sizes.items():
             folder_path = os.path.join(android_base_path, folder)
             os.makedirs(folder_path, exist_ok=True)
             
@@ -170,11 +171,19 @@ def generate_icons(logo_base64_str, app_name, target_dir="."):
             resized_launcher.save(os.path.join(folder_path, "ic_launcher.png"), "PNG")
             resized_launcher.save(os.path.join(folder_path, "ic_launcher_round.png"), "PNG")
             
-            stat_w, stat_h = map(int, stat_size_str.split('x'))
-            white_stat_icon = colorize_to_solid(img, (255, 255, 255, 255)).resize((stat_w, stat_h), Image.Resampling.LANCZOS)
+            # Android 8.0+ (API 26+) Adaptive Icon foreground: place logo centered inside the
+            # 66dp/108dp safe zone on a transparent canvas so launcher masks never clip edges.
+            fg_canvas = Image.new("RGBA", (fg_size, fg_size), (0, 0, 0, 0))
+            inner_size = max(1, round(fg_size * 66 / 108))
+            inner_icon = img.resize((inner_size, inner_size), Image.Resampling.LANCZOS)
+            offset = (fg_size - inner_size) // 2
+            fg_canvas.paste(inner_icon, (offset, offset), inner_icon)
+            fg_canvas.save(os.path.join(folder_path, "ic_launcher_foreground.png"), "PNG")
+            
+            white_stat_icon = colorize_to_solid(img, (255, 255, 255, 255)).resize((stat_size, stat_size), Image.Resampling.LANCZOS)
             white_stat_icon.save(os.path.join(folder_path, "ic_stat_logo.png"), "PNG")
             
-        print("Success: Generated Android launcher and status notification icons.")
+        print("Success: Generated Android launcher, adaptive foreground, and status notification icons.")
     else:
         print("Skip: Android res directory not found.")
 

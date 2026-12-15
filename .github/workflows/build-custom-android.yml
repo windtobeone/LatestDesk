@@ -11,6 +11,7 @@ env:
   CARGO_NDK_VERSION: "3.1.2"
   ANDROID_FLUTTER_VERSION: "3.24.5"
   NDK_VERSION: "r28c"
+  VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VERSION: "1.5.5"
 
@@ -51,12 +52,13 @@ jobs:
           sudo apt-get install -y clang cmake curl gcc-multilib git g++ g++-multilib libayatana-appindicator3-dev libasound2-dev libc6-dev libclang-dev libunwind-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgtk-3-dev libpam0g-dev libpulse-dev libva-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxdo-dev libxfixes-dev llvm-dev nasm ninja-build openjdk-17-jdk-headless pkg-config tree wget
 
       - name: Checkout source code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
         with:
           ref: ${{ github.event.client_payload.branch || 'main' }}
+          persist-credentials: false
 
       - name: Install flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
           channel: "stable"
           flutter-version: ${{ env.ANDROID_FLUTTER_VERSION }}
@@ -65,6 +67,10 @@ jobs:
         run: |
           cd $(dirname $(dirname $(which flutter)))
           [[ "3.24.5" == ${{env.ANDROID_FLUTTER_VERSION}} ]] && git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
+
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
 
       - uses: nttld/setup-ndk@v1
         id: setup-ndk
@@ -129,6 +135,29 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Setup Custom Environment variables for oneKey.py and make_icons.py
+        shell: bash
+        run: |
+          echo "NEW_APP_NAME=${{ github.event.client_payload.client_name }}" >> $GITHUB_ENV
+          echo "NEW_EXE_NAME=${{ github.event.client_payload.client_exe_name }}" >> $GITHUB_ENV
+          echo "NEW_PREFIX=${{ github.event.client_payload.client_prefix }}" >> $GITHUB_ENV
+          echo "NEW_IP=${{ github.event.client_payload.relay_host }}" >> $GITHUB_ENV
+          echo "NEW_PUB_KEY=${{ github.event.client_payload.relay_key }}" >> $GITHUB_ENV
+          echo "NEW_API_SERVER=${{ github.event.client_payload.api_server }}" >> $GITHUB_ENV
+          echo "NEW_PACKAGE_NAME=${{ github.event.client_payload.build_options.packageName }}" >> $GITHUB_ENV
+          echo "ANDROID_PACKAGE_NAME=${{ github.event.client_payload.build_options.packageName }}" >> $GITHUB_ENV
+          if [ -f custom_assets/custom_txt_base64.txt ]; then
+            echo "CUSTOM_TXT_BASE64=$(cat custom_assets/custom_txt_base64.txt)" >> $GITHUB_ENV
+          else
+            echo "CUSTOM_TXT_BASE64=${{ github.event.client_payload.custom_txt_base64 }}" >> $GITHUB_ENV
+          fi
+          echo "APPLY_PATCHES=${{ github.event.client_payload.build_options.apply_patches }}" >> $GITHUB_ENV
+          if [ -f custom_assets/bg_png_base64.txt ]; then
+            echo "BG_PNG_BASE64=$(cat custom_assets/bg_png_base64.txt)" >> $GITHUB_ENV
+          else
+            echo "BG_PNG_BASE64=${{ github.event.client_payload.build_options.bg_png_base64 }}" >> $GITHUB_ENV
+          fi
+
       - name: Generate Custom Icons and Assets
         shell: bash
         run: |
@@ -138,28 +167,6 @@ jobs:
             echo "${{ github.event.client_payload.build_options.logo_png_base64 || github.event.inputs.logo_png_base64 }}" > logo_base64.txt
           fi
           python make_icons.py logo_base64.txt "${{ github.event.client_payload.client_name }}"
-
-      - name: Setup Custom Environment variables for oneKey.py
-        shell: bash
-        run: |
-          echo "NEW_APP_NAME=${{ github.event.client_payload.client_name }}" >> $GITHUB_ENV
-          echo "NEW_EXE_NAME=${{ github.event.client_payload.client_exe_name }}" >> $GITHUB_ENV
-          echo "NEW_PREFIX=${{ github.event.client_payload.client_prefix }}" >> $GITHUB_ENV
-          echo "NEW_IP=${{ github.event.client_payload.relay_host }}" >> $GITHUB_ENV
-          echo "NEW_PUB_KEY=${{ github.event.client_payload.relay_key }}" >> $GITHUB_ENV
-          echo "NEW_API_SERVER=${{ github.event.client_payload.api_server }}" >> $GITHUB_ENV
-          if [ -f custom_assets/custom_txt_base64.txt ]; then
-            echo "CUSTOM_TXT_BASE64=$(cat custom_assets/custom_txt_base64.txt)" >> $GITHUB_ENV
-          else
-            echo "CUSTOM_TXT_BASE64=${{ github.event.client_payload.custom_txt_base64 }}" >> $GITHUB_ENV
-          fi
-          echo "APPLY_PATCHES=${{ github.event.client_payload.build_options.apply_patches }}" >> $GITHUB_ENV
-          echo "ANDROID_PACKAGE_NAME=${{ github.event.client_payload.build_options.packageName }}" >> $GITHUB_ENV
-          if [ -f custom_assets/bg_png_base64.txt ]; then
-            echo "BG_PNG_BASE64=$(cat custom_assets/bg_png_base64.txt)" >> $GITHUB_ENV
-          else
-            echo "BG_PNG_BASE64=${{ github.event.client_payload.build_options.bg_png_base64 }}" >> $GITHUB_ENV
-          fi
 
       - name: Run Customize Script and Apply Patches
         run: |
@@ -181,29 +188,51 @@ jobs:
         env:
           JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           export PATH=/usr/lib/jvm/java-17-openjdk-amd64/bin:$PATH
           sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" ./flutter/android/gradle.properties
-          sed -i "s/signingConfigs.release/signingConfigs.debug/g" ./flutter/android/app/build.gradle
-          
+
+          cleanup_signing() {
+            rm -f ./flutter/android/release-keystore.jks ./flutter/android/key.properties
+          }
+          trap cleanup_signing EXIT
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "Info: Using configured release keystore from GitHub Secrets."
+            KEYSTORE_PATH="${GITHUB_WORKSPACE}/flutter/android/release-keystore.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=%s\n' \
+              "$ANDROID_KEYSTORE_PASSWORD" \
+              "$ANDROID_KEY_PASSWORD" \
+              "$ANDROID_KEY_ALIAS" \
+              "$KEYSTORE_PATH" > ./flutter/android/key.properties
+          else
+            echo "Info: No ANDROID_KEYSTORE_* secrets configured; falling back to debug signing config."
+            sed -i "s/signingConfigs.release/signingConfigs.debug/g" ./flutter/android/app/build.gradle
+          fi
+
           mkdir -p ./flutter/android/app/src/main/jniLibs/arm64-v8a
-          cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/
+          cp "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" ./flutter/android/app/src/main/jniLibs/arm64-v8a/
           cp ./target/aarch64-linux-android/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
-          
+
           pushd flutter
           FORMAT="${{ github.event.client_payload.build_options.packageFormat }}"
           if [ "$FORMAT" = "aab" ]; then
             flutter build appbundle --release --target-platform android-arm64
-            mv build/app/outputs/bundle/release/app-release.aab ../${{ github.event.client_payload.client_exe_name }}
+            mv build/app/outputs/bundle/release/app-release.aab "../${{ github.event.client_payload.client_exe_name }}"
           else
             flutter build apk --release --target-platform android-arm64 --split-per-abi
-            mv build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ../${{ github.event.client_payload.client_exe_name }}
+            mv build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "../${{ github.event.client_payload.client_exe_name }}"
           fi
           popd
 
       - name: Zip finished custom client package
         run: |
-          zip -r custom_client.zip ./${{ github.event.client_payload.client_exe_name }}
+          zip -r custom_client.zip "./${{ github.event.client_payload.client_exe_name }}"
 
       - name: Upload Finished Custom Client Zip
         uses: actions/upload-artifact@v4

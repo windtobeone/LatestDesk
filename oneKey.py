@@ -15,7 +15,10 @@ NEW_EMAIL    = os.getenv("NEW_EMAIL", "wind.ex@qq.com")
 NEW_IP       = os.getenv("NEW_IP", "192.168.201.129")
 NEW_PUB_KEY  = os.getenv("NEW_PUB_KEY", "4Z9UuzUy2tVgRWqyPJ84813O7AgP0yhzg9wE3g7Kk9I=")
 
-_raw_package_name = os.getenv("NEW_PACKAGE_NAME", "").strip()
+_raw_package_name = (
+    os.getenv("NEW_PACKAGE_NAME", "").strip()
+    or os.getenv("ANDROID_PACKAGE_NAME", "").strip()
+)
 _safe_bundle_prefix = re.sub(r"[^a-zA-Z0-9]", "", NEW_PREFIX).lower() or "customdesk"
 if _safe_bundle_prefix[0].isdigit():
     _safe_bundle_prefix = f"app{_safe_bundle_prefix}"
@@ -28,12 +31,12 @@ parsed_url = urlparse(NEW_API_SERVER)
 NEW_DOMAIN = os.getenv("NEW_DOMAIN", parsed_url.hostname or "192.168.201.129")
 
 NEW_EXE_BASE_NAME = NEW_EXE_NAME
-for suffix in [".exe", ".deb", ".dmg", ".AppImage", ".flatpak", ".tar.gz", ".zip"]:
+for suffix in [".exe", ".msi", ".deb", ".rpm", ".dmg", ".apk", ".aab", ".AppImage", ".flatpak", ".tar.zst", ".tar.gz", ".zip"]:
     if NEW_EXE_BASE_NAME.endswith(suffix):
         NEW_EXE_BASE_NAME = NEW_EXE_BASE_NAME[:-len(suffix)]
         break
 # Also case-insensitive fallback just in case
-for suffix in [".EXE", ".DEB", ".DMG", ".APPIMAGE"]:
+for suffix in [".EXE", ".MSI", ".DEB", ".RPM", ".DMG", ".APK", ".AAB", ".APPIMAGE"]:
     if NEW_EXE_BASE_NAME.endswith(suffix):
         NEW_EXE_BASE_NAME = NEW_EXE_BASE_NAME[:-len(suffix)]
         break
@@ -143,6 +146,30 @@ REPLACEMENTS = {
     "flutter/macos/Runner/Info.plist": [
         ('<string>com.carriez.rustdesk</string>', f'<string>{NEW_PACKAGE_NAME}</string>'),
         ('<string>rustdesk</string>', f'<string>{NEW_PREFIX}</string>')
+    ],
+    # Android customization: change applicationId while keeping Gradle namespace & ffi.FFI intact for JNI safety
+    "flutter/android/app/build.gradle": [
+        ('applicationId "com.carriez.flutter_hbb"', f'applicationId "{NEW_PACKAGE_NAME}"')
+    ],
+    "flutter/android/app/src/main/AndroidManifest.xml": [
+        ('android:label="RustDesk"', f'android:label="{NEW_APP_NAME}"'),
+        ('android:label="RustDesk Input"', f'android:label="{NEW_APP_NAME} Input"'),
+        ('<data android:scheme="rustdesk" />', f'<data android:scheme="{NEW_PREFIX}" />'),
+        ('com.carriez.flutter_hbb.DEBUG_BOOT_COMPLETED', f'{NEW_PACKAGE_NAME}.DEBUG_BOOT_COMPLETED')
+    ],
+    "flutter/android/app/src/main/res/values/strings.xml": [
+        ('<string name="app_name">RustDesk</string>', f'<string name="app_name">{NEW_APP_NAME}</string>'),
+        ('when RustDesk screen sharing', f'when {NEW_APP_NAME} screen sharing'),
+        ('Keeps the RustDesk remote desktop host', f'Keeps the {NEW_APP_NAME} remote desktop host')
+    ],
+    "flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/BootReceiver.kt": [
+        ('const val DEBUG_BOOT_COMPLETED = "com.carriez.flutter_hbb.DEBUG_BOOT_COMPLETED"', f'const val DEBUG_BOOT_COMPLETED = "{NEW_PACKAGE_NAME}.DEBUG_BOOT_COMPLETED"'),
+        ('"RustDesk is Open"', f'"{NEW_APP_NAME} is Open"')
+    ],
+    "flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainService.kt": [
+        ('const val DEFAULT_NOTIFY_TITLE = "RustDesk"', f'const val DEFAULT_NOTIFY_TITLE = "{NEW_APP_NAME}"'),
+        ('val channelName = "RustDesk Service"', f'val channelName = "{NEW_APP_NAME} Service"'),
+        ('description = "RustDesk Service Channel"', f'description = "{NEW_APP_NAME} Service Channel"')
     ],
     "flutter/linux/my_application.cc": [
         ('theme, "rustdesk"', f'theme, "{NEW_PREFIX}"')
