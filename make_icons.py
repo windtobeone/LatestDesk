@@ -183,6 +183,7 @@ def generate_icons(logo_base64_str, app_name, target_dir="."):
     # ==========================================
     mac_iconset_path = os.path.join(target_dir, "flutter", "macos", "Runner", "Assets.xcassets", "AppIcon.appiconset")
     if os.path.exists(mac_iconset_path):
+        no_padding = os.getenv("MACOS_NO_PADDING", "").strip().lower() in ("true", "1", "yes", "y")
         mac_sizes = [
             ("app_icon_16.png", 16),
             ("app_icon_32.png", 32),
@@ -192,9 +193,24 @@ def generate_icons(logo_base64_str, app_name, target_dir="."):
             ("app_icon_512.png", 512),
             ("app_icon_1024.png", 1024)
         ]
+        from PIL import ImageDraw
         for filename, size in mac_sizes:
-            img.resize((size, size), Image.Resampling.LANCZOS).save(os.path.join(mac_iconset_path, filename), "PNG")
-        print("Success: Generated macOS AppIconset package.")
+            if no_padding:
+                out_img = img.resize((size, size), Image.Resampling.LANCZOS)
+            else:
+                # Apple macOS HIG icon safe margin (~9% transparent padding on each side + rounded mask)
+                canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+                inner_size = max(1, int(round(size * 0.82)))
+                offset = (size - inner_size) // 2
+                resized = img.resize((inner_size, inner_size), Image.Resampling.LANCZOS)
+                radius = max(1, int(round(inner_size * 0.22)))
+                mask = Image.new("L", (inner_size, inner_size), 0)
+                draw = ImageDraw.Draw(mask)
+                draw.rounded_rectangle((0, 0, inner_size - 1, inner_size - 1), radius=radius, fill=255)
+                canvas.paste(resized, (offset, offset), mask)
+                out_img = canvas
+            out_img.save(os.path.join(mac_iconset_path, filename), "PNG")
+        print(f"Success: Generated macOS AppIconset package (no_padding={no_padding}).")
     else:
         print("Skip: macOS Assets.xcassets directory not found.")
 

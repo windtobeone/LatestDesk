@@ -1,4 +1,5 @@
 import os
+import re
 import base64
 import subprocess
 
@@ -13,6 +14,12 @@ NEW_PREFIX   = os.getenv("NEW_PREFIX", "QQndesk")
 NEW_EMAIL    = os.getenv("NEW_EMAIL", "wind.ex@qq.com")
 NEW_IP       = os.getenv("NEW_IP", "192.168.201.129")
 NEW_PUB_KEY  = os.getenv("NEW_PUB_KEY", "4Z9UuzUy2tVgRWqyPJ84813O7AgP0yhzg9wE3g7Kk9I=")
+
+_raw_package_name = os.getenv("NEW_PACKAGE_NAME", "").strip()
+_safe_bundle_prefix = re.sub(r"[^a-zA-Z0-9]", "", NEW_PREFIX).lower() or "customdesk"
+if _safe_bundle_prefix[0].isdigit():
+    _safe_bundle_prefix = f"app{_safe_bundle_prefix}"
+NEW_PACKAGE_NAME = _raw_package_name if _raw_package_name else f"com.{_safe_bundle_prefix}.client"
 
 NEW_API_SERVER = os.getenv("NEW_API_SERVER", "http://192.168.201.129")
 NEW_URL      = os.getenv("NEW_URL", NEW_API_SERVER)
@@ -120,7 +127,22 @@ REPLACEMENTS = {
         ('rustdesk.exe', NEW_EXE_NAME),
         ('rustdesk_portable.exe', f'{NEW_PREFIX}_portable.exe'),
         ('rustdesk-{version}-install.exe', f'{NEW_PREFIX}-{{version}}-install.exe'),
-        ('apps/rustdesk.png', f'apps/{NEW_PREFIX}.png')
+        ('apps/rustdesk.png', f'apps/{NEW_PREFIX}.png'),
+        (
+            "system2('cp -rf ../target/release/service ./build/macos/Build/Products/Release/RustDesk.app/Contents/MacOS/')",
+            f'system2(\'cp -rf ../target/release/service "./build/macos/Build/Products/Release/{NEW_APP_NAME}.app/Contents/MacOS/"\')'
+        )
+    ],
+    "flutter/macos/Runner/Configs/AppInfo.xcconfig": [
+        ('PRODUCT_NAME = RustDesk', f'PRODUCT_NAME = {NEW_APP_NAME}'),
+        ('PRODUCT_BUNDLE_IDENTIFIER = com.carriez.flutterHbb', f'PRODUCT_BUNDLE_IDENTIFIER = {NEW_PACKAGE_NAME}')
+    ],
+    "flutter/macos/Runner.xcodeproj/project.pbxproj": [
+        ('PRODUCT_BUNDLE_IDENTIFIER = com.carriez.rustdesk;', f'PRODUCT_BUNDLE_IDENTIFIER = {NEW_PACKAGE_NAME};')
+    ],
+    "flutter/macos/Runner/Info.plist": [
+        ('<string>com.carriez.rustdesk</string>', f'<string>{NEW_PACKAGE_NAME}</string>'),
+        ('<string>rustdesk</string>', f'<string>{NEW_PREFIX}</string>')
     ],
     "flutter/linux/my_application.cc": [
         ('theme, "rustdesk"', f'theme, "{NEW_PREFIX}"')

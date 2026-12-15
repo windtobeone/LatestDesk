@@ -32,14 +32,14 @@ jobs:
         job:
           - {
               target: x86_64-apple-darwin,
-              os: macos-13,
+              os: macos-26-intel,
               extra-build-args: "",
               arch: x86_64,
               vcpkg-triplet: x64-osx,
             }
           - {
               target: aarch64-apple-darwin,
-              os: macos-14,
+              os: macos-26,
               extra-build-args: "--screencapturekit",
               arch: aarch64,
               vcpkg-triplet: arm64-osx,
@@ -80,18 +80,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Generate Custom Icons and Assets
-        if: matrix.job.arch == (github.event.client_payload.build_options.arch == 'x64' && 'x86_64' || 'aarch64')
-        shell: bash
-        run: |
-          if [ -f custom_assets/logo_base64.txt ]; then
-            cp custom_assets/logo_base64.txt logo_base64.txt
-          else
-            echo "${{ github.event.client_payload.build_options.logo_png_base64 || github.event.inputs.logo_png_base64 }}" > logo_base64.txt
-          fi
-          python make_icons.py logo_base64.txt "${{ github.event.client_payload.client_name }}"
-
-      - name: Setup Custom Environment variables for oneKey.py
+      - name: Setup Custom Environment variables for oneKey.py and make_icons.py
         if: matrix.job.arch == (github.event.client_payload.build_options.arch == 'x64' && 'x86_64' || 'aarch64')
         shell: bash
         run: |
@@ -101,6 +90,7 @@ jobs:
           echo "NEW_IP=${{ github.event.client_payload.relay_host }}" >> $GITHUB_ENV
           echo "NEW_PUB_KEY=${{ github.event.client_payload.relay_key }}" >> $GITHUB_ENV
           echo "NEW_API_SERVER=${{ github.event.client_payload.api_server }}" >> $GITHUB_ENV
+          echo "NEW_PACKAGE_NAME=${{ github.event.client_payload.build_options.packageName }}" >> $GITHUB_ENV
           if [ -f custom_assets/custom_txt_base64.txt ]; then
             echo "CUSTOM_TXT_BASE64=$(cat custom_assets/custom_txt_base64.txt)" >> $GITHUB_ENV
           else
@@ -113,6 +103,17 @@ jobs:
           else
             echo "BG_PNG_BASE64=${{ github.event.client_payload.build_options.bg_png_base64 }}" >> $GITHUB_ENV
           fi
+
+      - name: Generate Custom Icons and Assets
+        if: matrix.job.arch == (github.event.client_payload.build_options.arch == 'x64' && 'x86_64' || 'aarch64')
+        shell: bash
+        run: |
+          if [ -f custom_assets/logo_base64.txt ]; then
+            cp custom_assets/logo_base64.txt logo_base64.txt
+          else
+            echo "${{ github.event.client_payload.build_options.logo_png_base64 || github.event.inputs.logo_png_base64 }}" > logo_base64.txt
+          fi
+          python make_icons.py logo_base64.txt "${{ github.event.client_payload.client_name }}"
 
       - name: Run Customize Script and Apply Patches
         if: matrix.job.arch == (github.event.client_payload.build_options.arch == 'x64' && 'x86_64' || 'aarch64')
@@ -222,13 +223,27 @@ jobs:
             MIN_MACOS_VERSION="12.3"
             sed -i -e "s/MACOSX_DEPLOYMENT_TARGET\=[0-9]*.[0-9]*/MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}/" build.py
             sed -i -e "s/platform :osx, '.*'/platform :osx, '${MIN_MACOS_VERSION}'/" flutter/macos/Podfile
-            sed -i -e "s/osx_minimum_system_version = \"[0-9]*.[0-9]*\"/osx_minimum_system_version = \"${MIN_MACOS_VERSION}\//" Cargo.toml
+            sed -i -e "s/osx_minimum_system_version = \"[0-9]*.[0-9]*\"/osx_minimum_system_version = \"${MIN_MACOS_VERSION}\"/" Cargo.toml
             sed -i -e "s/MACOSX_DEPLOYMENT_TARGET = [0-9]*.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = ${MIN_MACOS_VERSION};/" flutter/macos/Runner.xcodeproj/project.pbxproj
+            echo "MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}" >> "$GITHUB_ENV"
           fi
           ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }}
-          if [ -f bg.png ]; then
-            cp bg.png ./flutter/build/macos/Build/Products/Release/RustDesk.app/Contents/MacOS/bg.png || true
+          APP_BUNDLE="./flutter/build/macos/Build/Products/Release/${NEW_APP_NAME}.app"
+          if [ ! -d "$APP_BUNDLE" ]; then
+            APP_BUNDLE="$(find ./flutter/build/macos/Build/Products/Release -maxdepth 1 -name '*.app' | head -n 1)"
           fi
+          if [ -z "$APP_BUNDLE" ] || [ ! -d "$APP_BUNDLE" ]; then
+            echo "Error: Built .app bundle not found under ./flutter/build/macos/Build/Products/Release"
+            ls -la ./flutter/build/macos/Build/Products/Release || true
+            exit 1
+          fi
+          echo "APP_BUNDLE=$APP_BUNDLE" >> "$GITHUB_ENV"
+          echo "APP_BASENAME=$(basename "$APP_BUNDLE")" >> "$GITHUB_ENV"
+          if [ -f bg.png ]; then
+            cp bg.png "$APP_BUNDLE/Contents/MacOS/bg.png" || true
+          fi
+          # Ad-hoc codesign so Apple Silicon macOS accepts the Mach-O signature without crashing
+          codesign --force --deep --sign - "$APP_BUNDLE"
 
       - name: create unsigned dmg
         if: matrix.job.arch == (github.event.client_payload.build_options.arch == 'x64' && 'x86_64' || 'aarch64')
@@ -236,12 +251,12 @@ jobs:
           CREATE_DMG="$(command -v create-dmg)"
           CREATE_DMG="$(readlink -f "$CREATE_DMG")"
           sed -i -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$CREATE_DMG"
-          create-dmg --icon "RustDesk.app" 200 190 --hide-extension "RustDesk.app" --window-size 800 400 --app-drop-link 600 185 "${{ github.event.client_payload.client_exe_name }}" ./flutter/build/macos/Build/Products/Release/RustDesk.app
+          create-dmg --icon "$APP_BASENAME" 200 190 --hide-extension "$APP_BASENAME" --window-size 800 400 --app-drop-link 600 185 "${{ github.event.client_payload.client_exe_name }}" "$APP_BUNDLE"
 
       - name: Zip finished custom client package
         if: matrix.job.arch == (github.event.client_payload.build_options.arch == 'x64' && 'x86_64' || 'aarch64')
         run: |
-          zip -r custom_client.zip ./${{ github.event.client_payload.client_exe_name }}
+          zip -r custom_client.zip "./${{ github.event.client_payload.client_exe_name }}"
 
       - name: Upload Finished Custom Client Zip
         if: matrix.job.arch == (github.event.client_payload.build_options.arch == 'x64' && 'x86_64' || 'aarch64')
