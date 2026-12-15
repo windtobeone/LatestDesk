@@ -257,7 +257,7 @@ jobs:
       - name: Download RustDeskTempTopMostWindow artifacts
         uses: actions/download-artifact@v4
         with:
-          name: topmostwindow-artifacts
+          name: topmostwindow-artifacts-x64
           path: "./Release_Flutter"
 
       - name: Compile and Pack Flutter Portable Single EXE
