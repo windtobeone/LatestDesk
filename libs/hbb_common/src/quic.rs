@@ -4,12 +4,11 @@ use std::{
     time::Duration,
     convert::TryFrom,
 };
-use bytes::{Bytes, BytesMut, BufMut};
+use bytes::{Bytes, BytesMut};
 use log::info;
 use quinn::{ClientConfig, Endpoint, Connection, SendStream, RecvStream, IdleTimeout};
 use rustls::client::{ServerCertVerifier, ServerCertVerified};
 use rustls::Certificate;
-use tokio::io::AsyncWriteExt;
 use tokio_util::codec::{Decoder, Encoder};
 use crate::ResultType;
 
@@ -50,6 +49,7 @@ pub struct QuicFramedStream {
     raw: bool,
     send_timeout_ms: u64,
     read_buf: BytesMut,
+    max_packet_length: usize,
 }
 
 impl QuicFramedStream {
@@ -105,6 +105,7 @@ impl QuicFramedStream {
             raw: true,
             send_timeout_ms: 10000,
             read_buf: BytesMut::new(),
+            max_packet_length: usize::MAX,
         })
     }
 
@@ -116,10 +117,26 @@ impl QuicFramedStream {
         self.raw = true;
     }
 
+    pub fn set_max_packet_length(&mut self, n: usize) {
+        self.max_packet_length = n;
+    }
+
     pub fn set_key(&mut self, key: sodiumoxide::crypto::secretbox::Key) {
         info!("🔐 [NATIVE-QUIC] Symmetric encryption key registered successfully on QUIC stream! Switching to framed stream mode.");
         self.key = Some(crate::tcp::Encrypt::new(key));
         self.raw = false;
+    }
+
+    pub fn set_key_split(
+        &mut self,
+        key: sodiumoxide::crypto::secretbox::Key,
+        is_initiator: bool,
+        t: &crate::tcp::KxTranscript,
+    ) -> ResultType<()> {
+        info!("🔐 [NATIVE-QUIC] Split encryption key (kx_v1) registered successfully on QUIC stream! Switching to framed stream mode.");
+        self.key = Some(crate::tcp::Encrypt::new_split(key, is_initiator, t)?);
+        self.raw = false;
+        Ok(())
     }
 
     pub fn is_secured(&self) -> bool {
@@ -220,6 +237,12 @@ impl QuicFramedStream {
                 match codec.decode(&mut self.read_buf) {
                     Ok(Some(mut data)) => {
                         let len = data.len();
+                        if len > self.max_packet_length {
+                            return Some(Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                format!("QUIC packet length {} exceeds limit {}", len, self.max_packet_length),
+                            )));
+                        }
                         if let Some(encrypt) = self.key.as_mut() {
                             // 必须全量执行 dec()，确保发送端与接收端 Nonce 计数器 100% 1对1 绝对同步！
                             if let Err(e) = encrypt.dec(&mut data) {

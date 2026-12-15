@@ -1199,8 +1199,8 @@ mod tests {
                 a.connect(b.local_addr().unwrap()).await.unwrap();
                 b.connect(a.local_addr().unwrap()).await.unwrap();
                 let (theirs, ours) = tokio::join!(
-                    KcpStream::accept(Arc::new(b), Duration::from_secs(5), None),
-                    KcpStream::connect(Arc::new(a), Duration::from_secs(5))
+                    KcpStream::accept(Arc::new(b), Duration::from_secs(5), None, None, None, 0, 0x01),
+                    KcpStream::connect(Arc::new(a), Duration::from_secs(5), None, None, 0, 0x02)
                 );
                 let (_their_kcp, mut peer) = theirs.unwrap();
                 let (kcp, ours) = ours.unwrap();

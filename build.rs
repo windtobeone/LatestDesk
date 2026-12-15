@@ -104,6 +104,12 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=ApplicationServices");
     }
     println!("cargo:rerun-if-changed=src/custom.txt");
+    {
+        let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR not set");
+        let dest = std::path::Path::new(&out_dir).join("custom_config.txt");
+        let content = std::fs::read_to_string("src/custom.txt").unwrap_or_default();
+        std::fs::write(dest, content).expect("failed to write custom_config.txt");
+    }
     if target_os == "android" {
         build_android_ifaddrs();
     }

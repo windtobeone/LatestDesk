@@ -2523,7 +2523,7 @@ pub fn load_custom_client() {
             return;
         }
     }
-    const COMPILE_TIME_CONFIG: &str = include_str!("custom.txt");
+    const COMPILE_TIME_CONFIG: &str = include_str!(concat!(env!("OUT_DIR"), "/custom_config.txt"));
     if !COMPILE_TIME_CONFIG.trim().is_empty() && !COMPILE_TIME_CONFIG.contains("placeholder") {
         read_custom_client(COMPILE_TIME_CONFIG.trim());
     }

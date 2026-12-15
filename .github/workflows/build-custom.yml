@@ -52,7 +52,7 @@ env:
   RUST_VERSION: "1.75"
   LLVM_VERSION: "15.0.6"
   FLUTTER_VERSION: "3.24.5"
-  VCPKG_COMMIT_ID: "120deac3062162151622ca4860575a33844ba10b"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
 
 jobs:
   generate-bridge:
@@ -88,7 +88,6 @@ jobs:
         uses: actions/checkout@v3
         with:
           ref: ${{ github.event.client_payload.branch || 'main' }}
-          submodules: recursive
 
       - name: Restore bridge files
         uses: actions/download-artifact@v4
@@ -293,7 +292,6 @@ jobs:
         uses: actions/checkout@v3
         with:
           ref: ${{ github.event.client_payload.branch || 'main' }}
-          submodules: recursive
 
       - name: Install LLVM and Clang
         uses: KyleMayes/install-llvm-action@v2.0.9
@@ -445,7 +443,6 @@ jobs:
         uses: actions/checkout@v3
         with:
           ref: ${{ github.event.client_payload.branch || 'main' }}
-          submodules: recursive
 
       - name: Install LLVM and Clang (32-bit)
         uses: rustdesk-org/install-llvm-action-32bit@6aa7d9ad3df84dff01cd4596dd0fc880a7f47fce

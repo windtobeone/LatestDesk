@@ -50,6 +50,7 @@ impl Stream {
             Stream::WebRTC(s) => s.set_max_packet_length(n),
             Stream::WebSocket(s) => s.set_max_packet_length(n),
             Stream::Tcp(s) => s.codec_mut().set_max_packet_length(n),
+            Stream::Quic(s) => s.set_max_packet_length(n),
         }
     }
 
@@ -106,6 +107,7 @@ impl Stream {
                 Stream::WebRTC(_) => bail!("key exchange version 1 does not apply to WebRTC"),
                 Stream::WebSocket(s) => s.set_key_split(key, is_initiator, t),
                 Stream::Tcp(s) => s.set_key_split(key, is_initiator, t),
+                Stream::Quic(s) => s.set_key_split(key, is_initiator, t),
             },
             v => bail!("unsupported key exchange version {}", v),
         }

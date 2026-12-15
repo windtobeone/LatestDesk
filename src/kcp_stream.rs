@@ -138,10 +138,22 @@ impl PmtuDetector {
     }
 }
 
+pub(crate) struct KcpStopGuard {
+    stop_sender: Option<oneshot::Sender<()>>,
+}
+
+impl Drop for KcpStopGuard {
+    fn drop(&mut self) {
+        if let Some(sender) = self.stop_sender.take() {
+            let _ = sender.send(());
+        }
+    }
+}
+
 pub struct KcpStreamWithEndpoint {
     pub(crate) stream: stream::KcpStream,
     pub(crate) _endpoint: Arc<KcpEndpoint>,
-    pub(crate) stop_sender: Option<oneshot::Sender<()>>,
+    pub(crate) _stop_guard: Arc<KcpStopGuard>,
 }
 
 impl tokio::io::AsyncRead for KcpStreamWithEndpoint {
@@ -178,18 +190,10 @@ impl tokio::io::AsyncWrite for KcpStreamWithEndpoint {
     }
 }
 
-impl Drop for KcpStreamWithEndpoint {
-    fn drop(&mut self) {
-        if let Some(sender) = self.stop_sender.take() {
-            let _ = sender.send(());
-        }
-    }
-}
-
 pub struct KcpStream {
     endpoint: Arc<KcpEndpoint>,
     conn_id: ConnId,
-    stop_sender: Option<oneshot::Sender<()>>,
+    _stop_guard: Arc<KcpStopGuard>,
 }
 
 const KCP_IO_ERR_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
@@ -225,13 +229,13 @@ impl KcpStream {
     fn create_framed(
         stream: stream::KcpStream,
         endpoint: Arc<KcpEndpoint>,
-        stop_sender: Option<oneshot::Sender<()>>,
+        stop_guard: Arc<KcpStopGuard>,
         local_addr: Option<SocketAddr>,
     ) -> Stream {
         let stream_with_endpoint = KcpStreamWithEndpoint {
             stream,
             _endpoint: endpoint,
-            stop_sender,
+            _stop_guard: stop_guard,
         };
         Stream::Tcp(FramedStream(
             tokio_util::codec::Framed::new(DynTcpStream(Box::new(stream_with_endpoint)), BytesCodec::new()),
@@ -275,14 +279,17 @@ impl KcpStream {
 
         let conn_id = tokio::time::timeout(timeout, endpoint.accept()).await??;
         let endpoint = Arc::new(endpoint);
+        let stop_guard = Arc::new(KcpStopGuard {
+            stop_sender: Some(stop_sender),
+        });
         if let Some(stream) = stream::KcpStream::new(&endpoint, conn_id) {
             Ok((
                 Self {
                     endpoint: endpoint.clone(),
                     conn_id,
-                    stop_sender: None,
+                    _stop_guard: stop_guard.clone(),
                 },
-                Self::create_framed(stream, endpoint, Some(stop_sender), udp_socket.local_addr().ok()),
+                Self::create_framed(stream, endpoint, stop_guard, udp_socket.local_addr().ok()),
             ))
         } else {
             Err(anyhow::anyhow!("Failed to create KcpStream"))
@@ -347,14 +354,17 @@ impl KcpStream {
         let conn_id = endpoint.connect(timeout, 0, 0, Bytes::new()).await?;
         log::debug!("KCP endpoint connected successfully, conn_id={:?}", conn_id);
         let endpoint = Arc::new(endpoint);
+        let stop_guard = Arc::new(KcpStopGuard {
+            stop_sender: Some(stop_sender),
+        });
         if let Some(stream) = stream::KcpStream::new(&endpoint, conn_id) {
             Ok((
                 Self {
                     endpoint: endpoint.clone(),
                     conn_id,
-                    stop_sender: None,
+                    _stop_guard: stop_guard.clone(),
                 },
-                Self::create_framed(stream, endpoint, Some(stop_sender), udp_socket.local_addr().ok()),
+                Self::create_framed(stream, endpoint, stop_guard, udp_socket.local_addr().ok()),
             ))
         } else {
             Err(anyhow::anyhow!("Failed to create KcpStream"))
@@ -495,13 +505,6 @@ impl KcpStream {
     }
 }
 
-impl Drop for KcpStream {
-    fn drop(&mut self) {
-        if let Some(sender) = self.stop_sender.take() {
-            let _ = sender.send(());
-        }
-    }
-}
 #[cfg(target_os = "windows")]
 fn disable_connection_reset(socket: &tokio::net::UdpSocket) -> std::io::Result<()> {
     use std::os::windows::io::AsRawSocket;

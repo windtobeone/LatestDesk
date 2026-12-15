@@ -80,7 +80,7 @@ REPLACEMENTS = {
         ('service rustdesk stop', f'service {NEW_PREFIX} stop')
     ],
     "Cargo.toml": [
-        ('Copyright © 2025 Purslane Ltd.', f'Copyright © 2025 {NEW_DOMAIN}.'),
+        ('Copyright © 2026 Purslane Tech Pte. Ltd.', f'Copyright © 2026 {NEW_DOMAIN}.'),
         ('ProductName = "RustDesk"', f'ProductName = "{NEW_EXE_BASE_NAME}"'),
         ('FileDescription = "RustDesk Remote Desktop"', f'FileDescription = "{NEW_EXE_BASE_NAME} Remote Desktop"'),
         ('OriginalFilename = "rustdesk.exe"', f'OriginalFilename = "{NEW_EXE_NAME}"'),
@@ -89,19 +89,21 @@ REPLACEMENTS = {
     "build.py": [
         ("'cp ../res/scalable.svg tmpdeb/usr/share/icons/hicolor/scalable/apps/rustdesk.svg'", "'true'"),
         ("'cp res/scalable.svg tmpdeb/usr/share/icons/hicolor/scalable/apps/rustdesk.svg'", "'true'"),
-        ("'cp ../res/128x128@2x.png tmpdeb/usr/share/icons/hicolor/256x256/apps/rustdesk.png'", "'cp ../src/custom.txt tmpdeb/usr/share/rustdesk/custom.txt || true\\n    system2(\"cp ../bg.png tmpdeb/usr/share/rustdesk/bg.png || true\")')\n    system2('cp ../res/128x128@2x.png tmpdeb/usr/share/icons/hicolor/256x256/apps/rustdesk.png'"),
-        ("'cp res/128x128@2x.png tmpdeb/usr/share/icons/hicolor/256x256/apps/rustdesk.png'", "'cp src/custom.txt tmpdeb/usr/share/rustdesk/custom.txt || true\\n                system2(\"cp ../bg.png tmpdeb/usr/share/rustdesk/bg.png || true\")')\n                system2('cp res/128x128@2x.png tmpdeb/usr/share/icons/hicolor/256x256/apps/rustdesk.png'"),
-        ('set(BINARY_NAME "rustdesk")', f'set(BINARY_NAME "{NEW_EXE_BASE_NAME}")'),
+        (
+            "'cp ../res/128x128@2x.png tmpdeb/usr/share/icons/hicolor/256x256/apps/rustdesk.png'",
+            "'cp ../src/custom.txt tmpdeb/usr/share/rustdesk/custom.txt || true')\n    system2('cp ../bg.png tmpdeb/usr/share/rustdesk/bg.png || true')\n    system2('cp ../res/128x128@2x.png tmpdeb/usr/share/icons/hicolor/256x256/apps/rustdesk.png'",
+        ),
+        (
+            "'cp res/128x128@2x.png tmpdeb/usr/share/icons/hicolor/256x256/apps/rustdesk.png'",
+            "'cp src/custom.txt tmpdeb/usr/share/rustdesk/custom.txt || true')\n                system2('cp bg.png tmpdeb/usr/share/rustdesk/bg.png || true')\n                system2('cp res/128x128@2x.png tmpdeb/usr/share/icons/hicolor/256x256/apps/rustdesk.png'",
+        ),
         ('Package: rustdesk', f'Package: {NEW_PREFIX}'),
         ('Maintainer: rustdesk <info@rustdesk.com>', f'Maintainer: {NEW_PREFIX} <{NEW_EMAIL}>'),
         ('Homepage: https://rustdesk.com', f'Homepage: {NEW_URL}'),
         ('cp ../res/rustdesk.service tmpdeb/usr/share/rustdesk/files/systemd/', f'cp ../res/{NEW_PREFIX}.service tmpdeb/usr/share/{NEW_PREFIX}/files/systemd/{NEW_PREFIX}.service'),
         ('cp res/rustdesk.service tmpdeb/usr/share/rustdesk/files/systemd/', f'cp res/{NEW_PREFIX}.service tmpdeb/usr/share/{NEW_PREFIX}/files/systemd/{NEW_PREFIX}.service'),
+        ("mv tmpdeb/usr/bin/rustdesk tmpdeb/usr/share/rustdesk/", f"mv tmpdeb/usr/bin/{NEW_EXE_BASE_NAME} tmpdeb/usr/share/{NEW_PREFIX}/"),
         ('tmpdeb/usr/share/rustdesk', f'tmpdeb/usr/share/{NEW_PREFIX}'),
-        ('tmpdeb/etc/rustdesk', f'tmpdeb/etc/{NEW_PREFIX}'),
-        ('tmpdeb/etc/X11/rustdesk', f'tmpdeb/etc/X11/{NEW_PREFIX}'),
-        ('tmpdeb/etc/pam.d/rustdesk', f'tmpdeb/etc/pam.d/{NEW_PREFIX}'),
-        ('pam.d/rustdesk.debian', f'pam.d/{NEW_PREFIX}.debian'),
         ('applications/rustdesk.desktop', f'applications/{NEW_PREFIX}.desktop'),
         ('applications/rustdesk-link.desktop', f'applications/{NEW_PREFIX}-link.desktop'),
         ('cp ../res/rustdesk.desktop', f'cp ../res/{NEW_PREFIX}.desktop'),
@@ -109,18 +111,16 @@ REPLACEMENTS = {
         ('cp res/rustdesk.desktop', f'cp res/{NEW_PREFIX}.desktop'),
         ('cp res/rustdesk-link.desktop', f'cp res/{NEW_PREFIX}-link.desktop'),
         ('rustdesk.deb', f'{NEW_PREFIX}.deb'),
-        ("mv tmpdeb/usr/bin/rustdesk tmpdeb/usr/share/rustdesk/", f"mv tmpdeb/usr/bin/{NEW_EXE_BASE_NAME} tmpdeb/usr/share/{NEW_PREFIX}/"),
         ("strip tmpdeb/usr/bin/rustdesk", f"strip tmpdeb/usr/bin/{NEW_EXE_BASE_NAME}"),
         ("rm tmpdeb/usr/bin/rustdesk || true", f"rm tmpdeb/usr/bin/{NEW_EXE_BASE_NAME} || true"),
         ("rustdesk-%s.deb", f"{NEW_PREFIX}-%s.deb"),
         ("rustdesk*.deb", f"{NEW_PREFIX}*.deb"),
+        (r'target\\release\\rustdesk.exe', f'target\\\\release\\\\{NEW_EXE_NAME}'),
+        ('target/release/rustdesk.exe', f'target/release/{NEW_EXE_NAME}'),
         ('rustdesk.exe', NEW_EXE_NAME),
         ('rustdesk_portable.exe', f'{NEW_PREFIX}_portable.exe'),
         ('rustdesk-{version}-install.exe', f'{NEW_PREFIX}-{{version}}-install.exe'),
-        ('target\\release\\rustdesk.exe', f'target\\release\\{NEW_EXE_NAME}'),
-        ('target/release/rustdesk.exe', f'target/release/{NEW_EXE_NAME}'),
-        ('apps/rustdesk.png', f'apps/{NEW_PREFIX}.png'),
-        ('apps/rustdesk.svg', f'apps/{NEW_PREFIX}.svg')
+        ('apps/rustdesk.png', f'apps/{NEW_PREFIX}.png')
     ],
     "flutter/linux/my_application.cc": [
         ('theme, "rustdesk"', f'theme, "{NEW_PREFIX}"')
@@ -199,7 +199,6 @@ REPLACEMENTS = {
     ],
     "flutter/lib/desktop/pages/desktop_home_page.dart": [
         ('https://rustdesk.com/download', NEW_URL),
-        ('https://rustdesk.com/docs/en/client/linux/#permissions-issue', NEW_URL),
         ('https://rustdesk.com/docs/en/client/linux/#x11-required', NEW_URL),
         ('https://rustdesk.com/docs/en/client/linux/#login-screen', NEW_URL)
     ],
@@ -230,10 +229,10 @@ REPLACEMENTS = {
         ('set(APPLICATION_ID "com.carriez.flutter_hbb")', f'set(APPLICATION_ID "com.{NEW_DOMAIN}.{NEW_PREFIX}")')
     ],
     "flutter/windows/runner/Runner.rc": [
-        ('"CompanyName", "Purslane Ltd"', f'"CompanyName", "{NEW_DOMAIN}"'),
+        ('"CompanyName", "Purslane Tech Pte. Ltd."', f'"CompanyName", "{NEW_DOMAIN}"'),
         ('"FileDescription", "RustDesk Remote Desktop"', f'"FileDescription", "{NEW_EXE_BASE_NAME} Remote Desktop"'),
         ('"InternalName", "rustdesk"', f'"InternalName", "{NEW_EXE_BASE_NAME}"'),
-        ('"LegalCopyright", "Copyright © 2025 Purslane Ltd. All rights reserved."', f'"LegalCopyright", "Copyright © 2025 {NEW_DOMAIN}. All rights reserved."'),
+        ('"LegalCopyright", "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved."', f'"LegalCopyright", "Copyright © 2026 {NEW_DOMAIN}. All rights reserved."'),
         ('"OriginalFilename", "rustdesk.exe"', f'"OriginalFilename", "{NEW_EXE_NAME}"'),
         ('"ProductName", "RustDesk"', f'"ProductName", "{NEW_EXE_BASE_NAME}"')
     ],
@@ -241,7 +240,6 @@ REPLACEMENTS = {
         ('RwLock::new("RustDesk".to_owned())', f'RwLock::new("{NEW_EXE_BASE_NAME}".to_owned())'),
         ('"https://rustdesk.com/docs/en/"', f'"{NEW_URL}/"'),
         ('"https://rustdesk.com/docs/en/manual/linux/#x11-required"', f'"{NEW_URL}/"'),
-        ('"https://github.com/rustdesk/rustdesk/wiki/Headless-Linux-Support"', f'"{NEW_URL}/"'),
         ('&["rs-ny.rustdesk.com"]', f'&["{NEW_IP}"]'),
         ('"OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw="', f'"{NEW_PUB_KEY}"'),
         ('pub static ref PROD_RENDEZVOUS_SERVER: RwLock<String> = RwLock::new("".to_owned());', f'pub static ref PROD_RENDEZVOUS_SERVER: RwLock<String> = RwLock::new("{NEW_IP}".to_owned());')
@@ -250,7 +248,7 @@ REPLACEMENTS = {
         ('"https://api.rustdesk.com/version/latest"', f'"{NEW_URL}/version/latest"')
     ],
     "libs/portable/Cargo.toml": [
-        ('Copyright © 2025 Purslane Ltd.', f'Copyright © 2025 {NEW_DOMAIN}.'),
+        ('Copyright © 2026 Purslane Tech Pte. Ltd.', f'Copyright © 2026 {NEW_DOMAIN}.'),
         ('ProductName = "RustDesk"', f'ProductName = "{NEW_EXE_BASE_NAME}"'),
         ('OriginalFilename = "rustdesk.exe"', f'OriginalFilename = "{NEW_EXE_NAME}"'),
         ('FileDescription = "RustDesk Remote Desktop"', f'FileDescription = "{NEW_EXE_BASE_NAME} Remote Desktop"')
@@ -270,31 +268,13 @@ REPLACEMENTS = {
     ],
     "src/common.rs": [
         ('"https://admin.rustdesk.com"', f'"{NEW_URL}"'),
-        ('url.contains("rustdesk.com/")', f'url.contains("{NEW_DOMAIN}/")'),
-        ('url.ends_with("rustdesk.com")', f'url.ends_with("{NEW_DOMAIN}")'),
-        ('is_public("https://rustdesk.com/")', f'is_public("{NEW_URL}/")'),
-        ('is_public("https://www.rustdesk.com/")', f'is_public("https://www.{NEW_DOMAIN}/")'),
-        ('is_public("https://api.rustdesk.com/v1")', f'is_public("https://api.{NEW_DOMAIN}/v1")'),
-        ('is_public("https://API.RUSTDESK.COM/v1")', f'is_public("https://API.{NEW_DOMAIN.upper()}/v1")'),
-        ('is_public("https://rustdesk.com/path")', f'is_public("{NEW_URL}/path")'),
-        ('is_public("rustdesk.com")', f'is_public("{NEW_DOMAIN}")'),
-        ('is_public("https://rustdesk.com")', f'is_public("{NEW_URL}")'),
-        ('is_public("https://RustDesk.com")', f'is_public("https://Wind.Ex.Com")'), 
-        ('is_public("http://www.rustdesk.com")', f'is_public("http://www.{NEW_DOMAIN}")'),
-        ('is_public("https://api.rustdesk.com")', f'is_public("https://api.{NEW_DOMAIN}")'),
-        ('is_public("https://rustdesk.computer.com")', f'is_public("https://{NEW_PREFIX}.computer.com")'),
-        ('is_public("rustdesk.comhello.com")', f'is_public("{NEW_DOMAIN}hello.com")'),
+        ('host == "rustdesk.com" || host.ends_with(".rustdesk.com")', f'host == "{NEW_DOMAIN}" || host.ends_with(".{NEW_DOMAIN}")'),
         ('"https://admin.rustdesk.com/api/login"', f'"{NEW_URL}/api/login"'),
         ('"5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM="', f'"{NEW_PUB_KEY}"')
     ],
     "src/lang.rs": [
         ('&& name != "powered_by_me"', ' ')
     ],
-    "src/main.rs": [
-        ('App::new("rustdesk")', f'App::new("{NEW_PREFIX}")'),
-        ('"Purslane Ltd<info@rustdesk.com>"', f'"{NEW_EMAIL}"'),
-        ('about("RustDesk command line tool")', f'about("{NEW_EXE_BASE_NAME} command line tool")')
-    ]
 }
 
 # ==========================================
@@ -316,8 +296,15 @@ def apply_customization():
                 content = f.read()
 
             original_content = content
+            missed_in_file = 0
             for old_str, new_str in rules:
-                content = content.replace(old_str, new_str)
+                if old_str not in content:
+                    missed_in_file += 1
+                    print(f"Warn: Rule did not match in {filepath}: {old_str.splitlines()[0][:70]!r}")
+                else:
+                    content = content.replace(old_str, new_str)
+            if missed_in_file:
+                print(f"Warn: {filepath} had {missed_in_file} unmatched rule(s)")
                 
             if content != original_content:
                 with open(filepath, 'w', encoding='utf-8') as f:
