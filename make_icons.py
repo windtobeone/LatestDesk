@@ -202,7 +202,6 @@ def generate_icons(logo_base64_str, app_name, target_dir="."):
             ("app_icon_512.png", 512),
             ("app_icon_1024.png", 1024)
         ]
-        from PIL import ImageDraw
         for filename, size in mac_sizes:
             if no_padding:
                 out_img = img.resize((size, size), Image.Resampling.LANCZOS)
