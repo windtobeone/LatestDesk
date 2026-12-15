@@ -1,7 +1,7 @@
 name: Build Custom macOS Client
 on:
   repository_dispatch:
-    types: [build-custom-client]
+    types: [build-custom-macos, build-custom-client]
 
 permissions:
   contents: write

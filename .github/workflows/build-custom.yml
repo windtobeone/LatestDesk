@@ -45,7 +45,7 @@ on:
         type: boolean
         default: true
   repository_dispatch:
-    types: [build-custom-client]
+    types: [build-custom-windows, build-custom-client]
 
 permissions:
   contents: write
