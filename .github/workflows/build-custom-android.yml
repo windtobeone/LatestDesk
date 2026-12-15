@@ -116,6 +116,16 @@ jobs:
           prefix-key: rustdesk-lib-cache-android-custom
           key: aarch64-linux-android
 
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: android-gradle-${{ hashFiles('flutter/android/**/*.gradle*', 'flutter/android/gradle/wrapper/gradle-wrapper.properties', 'flutter/pubspec.lock') }}
+          restore-keys: |
+            android-gradle-
+
       - name: Setup Python
         uses: actions/setup-python@v4
         with:
@@ -219,13 +229,54 @@ jobs:
           cp "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" ./flutter/android/app/src/main/jniLibs/arm64-v8a/
           cp ./target/aarch64-linux-android/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
 
+          # Mitigate Maven Central HTTP 429 rate-limits on shared GitHub Actions runner IPs
+          # by prepending Google's official Maven Central mirror while keeping mavenCentral() as fallback.
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/maven-central-mirror.gradle" <<'GRADLE_EOF'
+          def prependMirror = { repos ->
+              try {
+                  def mirror = repos.maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }
+                  repos.remove(mirror)
+                  repos.addFirst(mirror)
+              } catch (ignored) {}
+          }
+          gradle.settingsEvaluated { settings ->
+              prependMirror(settings.pluginManagement.repositories)
+          }
+          allprojects {
+              prependMirror(buildscript.repositories)
+              prependMirror(repositories)
+          }
+          GRADLE_EOF
+
           pushd flutter
           FORMAT="${{ github.event.client_payload.build_options.packageFormat }}"
+          BUILD_OK=0
+          for attempt in 1 2 3; do
+            echo "Info: Gradle/Flutter Android build attempt ${attempt}/3 (format=${FORMAT:-apk})..."
+            if [ "$FORMAT" = "aab" ]; then
+              if flutter build appbundle --release --target-platform android-arm64; then
+                BUILD_OK=1
+                break
+              fi
+            else
+              if flutter build apk --release --target-platform android-arm64 --split-per-abi; then
+                BUILD_OK=1
+                break
+              fi
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Warn: Build attempt ${attempt} failed; retrying in 20s..."
+              sleep 20
+            fi
+          done
+          if [ "$BUILD_OK" -ne 1 ]; then
+            echo "::error::Flutter Android build failed after 3 attempts"
+            exit 1
+          fi
           if [ "$FORMAT" = "aab" ]; then
-            flutter build appbundle --release --target-platform android-arm64
             mv build/app/outputs/bundle/release/app-release.aab "../${{ github.event.client_payload.client_exe_name }}"
           else
-            flutter build apk --release --target-platform android-arm64 --split-per-abi
             mv build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "../${{ github.event.client_payload.client_exe_name }}"
           fi
           popd
