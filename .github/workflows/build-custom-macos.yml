@@ -32,14 +32,14 @@ jobs:
         job:
           - {
               target: x86_64-apple-darwin,
-              os: macos-26-intel,
+              os: macos-15-intel,
               extra-build-args: "",
               arch: x86_64,
               vcpkg-triplet: x64-osx,
             }
           - {
               target: aarch64-apple-darwin,
-              os: macos-26,
+              os: macos-15,
               extra-build-args: "--screencapturekit",
               arch: aarch64,
               vcpkg-triplet: arm64-osx,
@@ -122,9 +122,22 @@ jobs:
 
       - name: Install build runtime
         if: matrix.job.arch == (github.event.client_payload.build_options.arch == 'x64' && 'x86_64' || 'aarch64')
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew install llvm create-dmg
-          # pkg-config is handled in a separate step, because it may be already installed by `macos-latest`(14.7.1) runner
+          brew install create-dmg
+          # Never compile llvm from source on macOS Intel runners (exceeds 6h GitHub Actions limit).
+          # Prefer prebuilt bottle; if unavailable, fall back to Xcode's bundled libclang.
+          if ! brew install --force-bottle llvm; then
+            echo "Warn: No prebuilt Homebrew bottle for llvm; falling back to Xcode bundled libclang."
+            XCODE_LIBCLANG="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+            if [ -d "$XCODE_LIBCLANG" ]; then
+              echo "LIBCLANG_PATH=$XCODE_LIBCLANG" >> "$GITHUB_ENV"
+            fi
+          fi
+          # pkg-config is handled in a separate step, because it may be already installed by macOS runner
           if command -v pkg-config &>/dev/null; then
               echo "pkg-config is already installed"
           else
