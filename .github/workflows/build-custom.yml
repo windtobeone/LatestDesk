@@ -61,6 +61,8 @@ jobs:
   generate-bridge:
     if: github.event_name == 'workflow_dispatch' || github.event.client_payload.build_options.build_target_os == 'windows'
     uses: ./.github/workflows/bridge.yml
+    with:
+      build-flutter-344: false
 
   build-RustDeskTempTopMostWindow:
     if: github.event_name == 'workflow_dispatch' || github.event.client_payload.build_options.build_target_os == 'windows'
@@ -397,7 +399,7 @@ jobs:
           python3 res/inline-sciter.py
 
           # 2. Build the Sciter 64-bit release binary
-          cargo build --locked --release --features inline,vram,hwcodec --bins
+          cargo build --locked --release --features inline,vram,hwcodec --bin rustdesk
 
           # 3. Prepare the temporary Sciter release directory
           mkdir -p ./Release_Sciter_x64
@@ -408,7 +410,7 @@ jobs:
 
           # 5. Download and extract usbmmidd_v2 driver into the release folder
           curl -LJ -o ./usbmmidd_v2_sciter.zip https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip
-          unzip ./usbmmidd_v2_sciter.zip
+          python3 -m zipfile -e ./usbmmidd_v2_sciter.zip .
           rm -rf ./usbmmidd_v2/Win32 ./usbmmidd_v2/deviceinstaller.exe ./usbmmidd_v2/usbmmidd.bat
           mv ./usbmmidd_v2 ./Release_Sciter_x64/
 
@@ -553,7 +555,7 @@ jobs:
           cargo update -p sciter-rs --precise 674e07d3066ca9a92ced3816203ab6b652629d1e
 
           # 3. Build the Sciter 32-bit release binary
-          cargo build --locked --release --features inline,vram,hwcodec --bins
+          cargo build --locked --release --features inline,vram,hwcodec --bin rustdesk
 
           # 4. Prepare the temporary Sciter release directory
           mkdir -p ./Release_Sciter_x86
@@ -564,7 +566,7 @@ jobs:
 
           # 6. Download and extract usbmmidd_v2 driver into the release folder
           curl -LJ -o ./usbmmidd_v2_sciter.zip https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip
-          unzip ./usbmmidd_v2_sciter.zip
+          python3 -m zipfile -e ./usbmmidd_v2_sciter.zip .
           rm -rf ./usbmmidd_v2/deviceinstaller.exe ./usbmmidd_v2/usbmmidd.bat
           mv ./usbmmidd_v2 ./Release_Sciter_x86/
 

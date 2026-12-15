@@ -18,6 +18,8 @@ jobs:
   generate-bridge:
     if: github.event.client_payload.build_options.build_target_os == 'macos'
     uses: ./.github/workflows/bridge.yml
+    with:
+      build-flutter-344: false
 
   build-for-macOS:
     needs: [generate-bridge]

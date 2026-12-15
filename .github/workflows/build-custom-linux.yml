@@ -28,6 +28,8 @@ jobs:
   generate-bridge:
     if: github.event.client_payload.build_options.build_target_os == 'linux'
     uses: ./.github/workflows/bridge.yml
+    with:
+      build-flutter-344: false
 
   build-rustdesk-linux:
     needs: [generate-bridge]
