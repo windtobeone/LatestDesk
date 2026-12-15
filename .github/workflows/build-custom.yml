@@ -47,6 +47,9 @@ on:
   repository_dispatch:
     types: [build-custom-client]
 
+permissions:
+  contents: write
+
 env:
   SCITER_RUST_VERSION: "1.75"
   RUST_VERSION: "1.75"
@@ -167,11 +170,12 @@ jobs:
 
       - name: Checkout Custom Assets
         if: github.event_name == 'repository_dispatch'
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
         with:
-          repository: windtobeone/rustdesk-custom-assets
-          ref: guid-${{ github.event.client_payload.client_guid }}
+          ref: assets/guid-${{ github.event.client_payload.client_guid }}
           path: custom_assets
+          fetch-depth: 1
+          persist-credentials: false
 
       - name: Generate Custom Icons and Assets
         shell: bash
@@ -344,11 +348,12 @@ jobs:
 
       - name: Checkout Custom Assets
         if: github.event_name == 'repository_dispatch'
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
         with:
-          repository: windtobeone/rustdesk-custom-assets
-          ref: guid-${{ github.event.client_payload.client_guid }}
+          ref: assets/guid-${{ github.event.client_payload.client_guid }}
           path: custom_assets
+          fetch-depth: 1
+          persist-credentials: false
 
       - name: Generate Custom Icons and Assets
         shell: bash
@@ -495,11 +500,12 @@ jobs:
 
       - name: Checkout Custom Assets
         if: github.event_name == 'repository_dispatch'
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
         with:
-          repository: windtobeone/rustdesk-custom-assets
-          ref: guid-${{ github.event.client_payload.client_guid }}
+          ref: assets/guid-${{ github.event.client_payload.client_guid }}
           path: custom_assets
+          fetch-depth: 1
+          persist-credentials: false
 
       - name: Generate Custom Icons and Assets
         shell: bash
@@ -632,11 +638,11 @@ jobs:
           name: ${{ github.event.client_payload.client_guid || github.event.inputs.client_guid }}-windows
           path: ./custom_client.zip
 
-      - name: Delete Temporary Shadow Branch (Ephemeral Clean-up)
+      - name: Delete Temporary Asset Branch (Ephemeral Clean-up)
         if: always() && github.event_name == 'repository_dispatch' && github.event.client_payload.client_guid != ''
         shell: bash
         run: |
-          curl -X DELETE \
-            -H "Authorization: token ${{ secrets.ASSETS_REPO_TOKEN }}" \
-            -H "Accept: application/vnd.github.v3+json" \
-            https://api.github.com/repos/windtobeone/rustdesk-custom-assets/git/refs/heads/guid-${{ github.event.client_payload.client_guid }}
+          curl -sS -X DELETE \
+            -H "Authorization: Bearer ${{ github.token }}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/git/refs/heads/assets/guid-${{ github.event.client_payload.client_guid }}" || true

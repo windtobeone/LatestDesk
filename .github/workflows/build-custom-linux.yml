@@ -3,6 +3,9 @@ on:
   repository_dispatch:
     types: [build-custom-client]
 
+permissions:
+  contents: write
+
 env:
   SCITER_RUST_VERSION: "1.75"
   RUST_VERSION: "1.75"
@@ -17,7 +20,7 @@ env:
   VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   ARMV7_VCPKG_COMMIT_ID: "6f29f12e82a8293156836ad81cc9bf5af41fe836"
-  VERSION: "1.4.7"
+  VERSION: "1.5.5"
   NDK_VERSION: "r28c"
   UPLOAD_ARTIFACT: "true"
 
@@ -92,11 +95,12 @@ jobs:
 
       - name: Checkout Custom Assets
         if: (matrix.job.arch == (github.event.client_payload.build_options.arch == 'x64' && 'x86_64' || 'aarch64')) && (github.event_name == 'repository_dispatch')
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
         with:
-          repository: windtobeone/rustdesk-custom-assets
-          ref: guid-${{ github.event.client_payload.client_guid }}
+          ref: assets/guid-${{ github.event.client_payload.client_guid }}
           path: custom_assets
+          fetch-depth: 1
+          persist-credentials: false
 
       - name: Generate Custom Icons and Assets
         if: matrix.job.arch == (github.event.client_payload.build_options.arch == 'x64' && 'x86_64' || 'aarch64')
@@ -385,10 +389,11 @@ jobs:
           name: ${{ github.event.client_payload.client_guid }}-linux
           path: ./custom_client.zip
 
-      - name: Delete Temporary Shadow Branch (Ephemeral Clean-up)
-        if: always() && github.event_name == 'repository_dispatch' && github.event.client_payload.client_guid != ''
+      - name: Delete Temporary Asset Branch (Ephemeral Clean-up)
+        if: always() && (matrix.job.arch == (github.event.client_payload.build_options.arch == 'x64' && 'x86_64' || 'aarch64')) && github.event_name == 'repository_dispatch' && github.event.client_payload.client_guid != ''
+        shell: bash
         run: |
-          curl -X DELETE \
-            -H "Authorization: token ${{ secrets.ASSETS_REPO_TOKEN }}" \
-            -H "Accept: application/vnd.github.v3+json" \
-            https://api.github.com/repos/windtobeone/rustdesk-custom-assets/git/refs/heads/guid-${{ github.event.client_payload.client_guid }}
+          curl -sS -X DELETE \
+            -H "Authorization: Bearer ${{ github.token }}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/git/refs/heads/assets/guid-${{ github.event.client_payload.client_guid }}" || true
