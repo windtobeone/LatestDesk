@@ -20,6 +20,18 @@ path = "src/naming.rs"
 name = "service"
 path = "src/service.rs"
 
+[[bin]]
+name = "test_native_quic"
+path = "src/bin/test_native_quic.rs"
+
+[[bin]]
+name = "test_quic_relay_e2e"
+path = "src/bin/test_quic_relay_e2e.rs"
+
+[[bin]]
+name = "benchmark_quic_vs_tcp"
+path = "src/bin/benchmark_quic_vs_tcp.rs"
+
 [features]
 inline = []
 use_samplerate = ["samplerate", "libsamplerate-sys"]
@@ -88,6 +100,8 @@ shutdown_hooks = "0.1"
 totp-rs = { version = "5.4", default-features = false, features = ["gen_secret", "otpauth"] }
 stunclient = "0.4"
 kcp-sys= { git = "https://github.com/rustdesk-org/kcp-sys", branch = "rustdesk-patches" }
+sodiumoxide = "0.2"
+crc32fast = "1.3"
 reqwest = { version = "0.12", features = ["blocking", "socks", "json", "native-tls", "rustls-tls", "rustls-tls-native-roots", "gzip", "zstd"], default-features=false }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]

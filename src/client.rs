@@ -25,6 +25,10 @@ use std::{
 };
 use uuid::Uuid;
 
+lazy_static::lazy_static! {
+    static ref UDP_COOLDOWN_MAP: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>> = Default::default();
+}
+
 use crate::{
     check_port,
     common::input::{MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_TYPE_DOWN, MOUSE_TYPE_UP},
@@ -499,7 +503,7 @@ impl Client {
         let udp =
         // no need to care about multiple rendezvous servers case, since it is actually not used any more.
         // Shared state for UDP NAT test result
-        if crate::get_udp_punch_enabled() && !interface.is_force_relay() {
+        if crate::get_udp_punch_enabled() && !interface.is_force_relay() && !crate::is_udp_disabled() {
             if let Ok((socket, addr)) = new_direct_udp_for_unverified(&rendezvous_server).await {
                 let udp_port = Arc::new(Mutex::new(0));
                 let up_cloned = udp_port.clone();
@@ -827,6 +831,7 @@ impl Client {
         debug_assert!(!servers.contains(&rendezvous_server));
         let rtt = start.elapsed();
         log::debug!("TCP connection establishment time used: {:?}", rtt);
+        crate::kcp_stream::BASE_RTT_MS.store(rtt.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
         if socket.is_err() && !servers.is_empty() {
             log::info!("try the other servers: {:?}", servers);
             for server in servers {
@@ -1022,6 +1027,9 @@ impl Client {
                                 _ => bail!("other punch hole failure"),
                             }
                         } else {
+                            let is_local_ph = ph.is_local();
+                            let is_udp_ph = ph.is_udp;
+                            let socket_addr_v6_ph = ph.socket_addr_v6.clone();
                             peer_nat_type = ph.nat_type();
                             is_local = ph.is_local();
                             signed_id_pk = ph.pk.into();
@@ -1029,16 +1037,27 @@ impl Client {
                             peer_addr = AddrMangle::decode(&ph.socket_addr);
                             feedback = ph.feedback;
                             webrtc_sdp_answer = ph.webrtc_sdp_answer;
-                            let s = udp.0.take();
-                            if udp_nat_port > 0 && ph.is_udp && s.is_some() {
+                            let mut s = udp.0.take();
+                            if is_local_ph && s.is_some() {
+                                let mut local_udp_addr = my_addr;
+                                local_udp_addr.set_port(my_addr.port() + 1);
+                                if let Ok(new_socket) = tokio::net::UdpSocket::bind(local_udp_addr).await {
+                                    s = Some(Arc::new(new_socket));
+                                }
+                            }
+                            if ((udp_nat_port > 0 && is_udp_ph) || is_local_ph) && s.is_some() {
                                 if let Some(s) = s {
-                                    allow_err!(s.connect(peer_addr).await);
+                                    let mut peer_addr_udp = peer_addr;
+                                    if is_local_ph {
+                                        peer_addr_udp.set_port(peer_addr.port() + 1);
+                                    }
+                                    allow_err!(s.connect(peer_addr_udp).await);
                                     udp.0 = Some(s);
                                 }
                             }
                             let s = ipv6.0.take();
-                            if !ph.socket_addr_v6.is_empty() && s.is_some() {
-                                let addr = AddrMangle::decode(&ph.socket_addr_v6);
+                            if !socket_addr_v6_ph.is_empty() && s.is_some() {
+                                let addr = AddrMangle::decode(&socket_addr_v6_ph);
                                 if addr.port() > 0 {
                                     if let Some(s) = s {
                                         allow_err!(s.connect(addr).await);
@@ -1074,13 +1093,63 @@ impl Client {
                             }
                         }
                         signed_id_pk = rr.pk().into();
+                        let mut try_udp = !crate::is_udp_disabled();
+                        if let Ok(map) = UDP_COOLDOWN_MAP.lock() {
+                            if let Some(expiry) = map.get(&rr.relay_server) {
+                                if *expiry > std::time::Instant::now() {
+                                    log::info!("UDP connection to {} is in cooldown, skipping UDP connection", rr.relay_server);
+                                    try_udp = false;
+                                }
+                            }
+                        }
+
+                        if try_udp {
+                            let peer_quic = peer.clone();
+                            let uuid_quic = rr.uuid.clone();
+                            let rs_quic = rr.relay_server.clone();
+                            let key_quic = key.clone();
+                            connect_futures.push(
+                                async move {
+                                    let conn = Self::create_relay_quic(
+                                        &peer_quic,
+                                        uuid_quic,
+                                        rs_quic,
+                                        &key_quic,
+                                        conn_type,
+                                        my_addr.is_ipv4(),
+                                    ).await?;
+                                    Ok((conn, None, "QUIC", false))
+                                }
+                                .boxed(),
+                            );
+
+                            let peer_c = peer.clone();
+                            let uuid_c = rr.uuid.clone();
+                            let rs_c = rr.relay_server.clone();
+                            let key_c = key.clone();
+                            connect_futures.push(
+                                async move {
+                                    // Give Native QUIC 500ms head start before KCP fallback to prevent racing duplicates
+                                    tokio::time::sleep(Duration::from_millis(500)).await;
+                                    let res = Self::create_relay_kcp(
+                                        &peer_c,
+                                        uuid_c,
+                                        rs_c,
+                                        &key_c,
+                                        conn_type,
+                                        my_addr.is_ipv4(),
+                                        0x00,
+                                    ).await?;
+                                    Ok((res.0, res.1, "KCP", false))
+                                }
+                                .boxed(),
+                            );
+                        }
+
                         let mut webrtc_bridge_stop = None;
                         let mut webrtc_for_connect = None;
                         if !rr.webrtc_sdp_answer.is_empty() {
                             if let Some(guard) = webrtc_offerer.take() {
-                                // Run the awaited setup on the guard's borrowed stream so a
-                                // cancellation during these awaits still closes the pc via the
-                                // guard's drop; take ownership only at the synchronous handoff.
                                 let setup_ok = if let Some(webrtc) = guard.stream() {
                                     if let Err(err) =
                                         webrtc.set_remote_endpoint(&rr.webrtc_sdp_answer).await
@@ -1116,26 +1185,32 @@ impl Client {
                                     ));
                                     webrtc_for_connect = Some(webrtc);
                                 }
-                                // If setup failed, `guard` drops here and closes the pc.
                             }
                         }
-                        // An offerer not adopted into the relay race (empty answer) is closed by
-                        // the guard's drop here.
                         drop(webrtc_offerer.take());
-                        // Keep relay_server for a WebRTC secure-failure fallback: request_relay
-                        // coordinates a FRESH uuid via the rendezvous server, so it works even if
-                        // the raced create_relay already consumed the original uuid pairing.
                         let relay_server_rr = rr.relay_server.clone();
                         let fut = Self::create_relay(
                             &peer,
-                            rr.uuid,
-                            rr.relay_server,
+                            rr.uuid.clone(),
+                            rr.relay_server.clone(),
                             &key,
                             conn_type,
                             my_addr.is_ipv4(),
                         );
+                        let delay_ms = if !try_udp {
+                            0
+                        } else if rtt < std::time::Duration::from_millis(20) {
+                            log::info!("Adaptive Eyeballs Delay: Low RTT ({:?}) detected (LAN/Intranet), setting concurrent TCP racing delay to 40ms", rtt);
+                            40
+                        } else {
+                            log::info!("Adaptive Eyeballs Delay: Standard RTT ({:?}) detected, setting concurrent TCP racing delay to 500ms", rtt);
+                            500
+                        };
                         connect_futures.push(
                             async move {
+                                if delay_ms > 0 {
+                                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                                }
                                 let conn = fut.await?;
                                 Ok((
                                     conn,
@@ -1146,37 +1221,20 @@ impl Client {
                             }
                             .boxed(),
                         );
-                        // Keep the adopted offerer in a guard that stays armed across the race AND
-                        // secure_connection, so cancellation of this future by the outer race (or a
-                        // secure-handshake failure) closes the pc instead of leaking it. It is
-                        // disarmed only once WebRTC is confirmed the winning, secured transport.
                         let mut webrtc_guard = None;
                         let race_result = if let Some(webrtc) = webrtc_for_connect {
                             webrtc_guard = Some(OffererGuard::new(webrtc.clone()));
                             let mut raced = webrtc;
                             let webrtc_fut = async move {
                                 raced.wait_connected(CONNECT_TIMEOUT).await?;
-                                // Resolve relayed-ness here, not from the label: WebRTC is only a
-                                // P2P path when ICE nominated a non-TURN pair, and the race has to
-                                // know which it got. Committing a TURN pair as if it were direct
-                                // cancels a genuine direct attempt still in flight — the same
-                                // inversion the preference window exists to prevent, one level up.
                                 let relayed = raced.is_relayed().await.unwrap_or(true);
                                 Ok((Stream::WebRTC(raced), None, "WebRTC", !relayed))
                             }
                             .boxed();
                             if interface.is_policy_relay() {
-                                // Relay-only WebRTC can use only TURN, so it has no P2P advantage
-                                // over the RustDesk relay. Take the first successful relay instead
-                                // of delaying an already-ready result for the preference window.
-                                // Policy, not force_relay: under ws the offer is full ICE and a
-                                // direct path is exactly what the preference window exists for.
                                 connect_futures.push(webrtc_fut);
                                 select_ok(connect_futures).await.map(|r| r.0)
                             } else {
-                                // The peer answered WebRTC: prefer P2P. The relay result is held
-                                // for the preference window so WebRTC can win even though a relay
-                                // TCP connect completes much faster than ICE + DTLS setup.
                                 race_transports_prefer_webrtc(
                                     webrtc_fut,
                                     connect_futures,
@@ -1186,15 +1244,20 @@ impl Client {
                                 .await
                             }
                         } else {
-                            // Run all connection attempts concurrently, take the first success.
                             select_ok(connect_futures).await.map(|r| r.0)
                         };
                         if let Some(stop) = webrtc_bridge_stop {
                             let _ = stop.send(());
                         }
-                        // The ? / secure_connection failures below return early; webrtc_guard stays
-                        // in scope and closes the offerer on any such exit (loss, error, cancellation).
-                        let (mut conn, kcp, mut typ, mut direct) = race_result?;
+                        let (mut conn, mut kcp, mut typ, mut direct) = race_result?;
+                        if typ == "Relay" && try_udp {
+                            if let Ok(mut map) = UDP_COOLDOWN_MAP.lock() {
+                                map.insert(
+                                    rr.relay_server.clone(),
+                                    std::time::Instant::now() + std::time::Duration::from_secs(300),
+                                );
+                            }
+                        }
                         feedback = rr.feedback;
                         log::info!("{:?} used to establish {typ} connection", start.elapsed());
                         let pk = match Self::secure_connection(
@@ -1217,7 +1280,7 @@ impl Client {
                                     e
                                 );
                                 drop(webrtc_guard.take());
-                                let mut relay_conn = Self::request_relay(
+                                let (mut relay_conn, relay_kcp, relay_typ) = Self::request_relay(
                                     &peer,
                                     relay_server_rr,
                                     &rendezvous_server,
@@ -1243,10 +1306,8 @@ impl Client {
                                 )
                                 .await?;
                                 conn = relay_conn;
-                                typ = if use_ws() { "WebSocket" } else { "Relay" };
-                                // The transport is now a relay: the WebRTC win it replaced must
-                                // not carry its direct flag into the return, or the relay is
-                                // reported P2P and the outer race treats it as one.
+                                kcp = relay_kcp;
+                                typ = relay_typ;
                                 direct = false;
                                 pk
                             }
@@ -1477,6 +1538,11 @@ impl Client {
             );
         }
         if let Some(udp_socket_nat) = udp_socket_nat {
+            let mut peer_udp = peer;
+            if is_local {
+                peer_udp.set_port(peer.port() + 1);
+            }
+            udp_socket_nat.connect(peer_udp).await.ok();
             direct_futures.push(
                 async move {
                     let (conn, kcp, typ) =
@@ -1496,31 +1562,19 @@ impl Client {
                 .boxed(),
             );
         }
-        // Race a clone of the offerer; the guard retains its own clone so a losing/cancelled race
-        // still closes the pc (select_ok drops the future's clone without closing).
         let webrtc_fut = webrtc_guard
             .as_ref()
             .and_then(|g| g.stream())
             .map(|stream| {
                 let mut raced = stream.clone();
-                // The punch-tuned timeout can be as low as 1s — enough for a raw TCP SYN but not
-                // for candidate trickle + ICE checks + DTLS. Give WebRTC its own floor (prefer-P2P)
-                // so a viable P2P path is not abandoned before it can complete; TCP/UDP keep the
-                // tighter timeout, so a working direct connection still wins immediately, and the
-                // relay fallback only waits the extra time when direct attempts all failed.
                 let webrtc_timeout = connect_timeout.max(Self::relay_fallback_delay_ms());
                 async move {
                     raced.wait_connected(webrtc_timeout).await?;
-                    // Resolve the pair here: a TURN win is relayed, not direct, and must be held
-                    // behind still-racing direct attempts rather than committed as P2P.
                     let relayed = raced.is_relayed().await.unwrap_or(true);
                     Ok((Stream::WebRTC(raced), None, "WebRTC", !relayed))
                 }
                 .boxed()
             });
-        // Prefer P2P: a direct result wins outright, a relayed WebRTC (TURN) is held for the
-        // window so a direct punch can still land. Falls back to plain select_ok when only one
-        // kind is present.
         let direct_result = match (webrtc_fut, direct_futures.is_empty()) {
             (Some(webrtc_fut), false) => {
                 race_transports_prefer_webrtc(
@@ -1535,7 +1589,7 @@ impl Client {
             (None, false) => select_ok(direct_futures).await.map(|c| c.0),
             (None, true) => Err(anyhow!("No direct transport available")),
         };
-        let (mut conn, kcp, mut typ, mut direct) = match direct_result {
+        let (mut conn, mut kcp, mut typ, mut direct) = match direct_result {
             Ok((conn, kcp, typ, direct)) => (Ok(conn), kcp, typ, direct),
             Err(e) => (Err(e), None, "", false),
         };
@@ -1552,7 +1606,7 @@ impl Client {
         if (interface.is_force_relay() && typ != "WebRTC") || conn.is_err() {
             if !relay_server.is_empty() {
                 let switch_code = interface.get_switch_code();
-                conn = Self::request_relay(
+                let res = Self::request_relay(
                     peer_id,
                     relay_server.to_owned(),
                     rendezvous_server,
@@ -1563,12 +1617,15 @@ impl Client {
                     &switch_code,
                 )
                 .await;
-                if let Err(e) = conn {
+                if let Err(e) = res {
                     // this direct is mainly used by on_establish_connection_error, so we update it here before bail
                     interface.update_direct(Some(false));
                     bail!("Failed to connect via relay server: {}", e);
                 }
-                typ = "Relay";
+                let (c, k, t) = res.unwrap();
+                conn = Ok(c);
+                kcp = k;
+                typ = t;
                 direct = false;
             } else {
                 bail!("Failed to make direct connection to remote desktop");
@@ -1601,13 +1658,14 @@ impl Client {
                 )
                 .await
                 {
-                    Ok(mut relay_conn) => {
+                    Ok((mut relay_conn, relay_kcp, relay_typ)) => {
                         match Self::secure_connection(peer_id, signed_id_pk, key, &mut relay_conn)
                             .await
                         {
                             Ok(pk) => {
                                 conn = relay_conn;
-                                typ = "Relay";
+                                kcp = relay_kcp;
+                                typ = relay_typ;
                                 direct = false;
                                 pk
                             }
@@ -1796,7 +1854,7 @@ impl Client {
         token: &str,
         conn_type: ConnType,
         switch_code: &str,
-    ) -> ResultType<Stream> {
+    ) -> ResultType<(Stream, Option<KcpStream>, &'static str)> {
         let mut succeed = false;
         let mut uuid = "".to_owned();
         let mut ipv4 = true;
@@ -1848,7 +1906,95 @@ impl Client {
         if !succeed {
             bail!("Timeout");
         }
-        Self::create_relay(peer, uuid, relay_server, key, conn_type, ipv4).await
+
+        use hbb_common::futures::FutureExt;
+        let mut connect_futures: Vec<
+            std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Result<(Stream, Option<KcpStream>, &'static str), hbb_common::anyhow::Error>,
+                        > + Send,
+                >,
+            >,
+        > = Vec::new();
+        
+        let try_udp = !crate::is_udp_disabled();
+        
+        if try_udp {
+            let peer_quic = peer.to_owned();
+            let uuid_quic = uuid.clone();
+            let rs_quic = relay_server.clone();
+            let key_quic = key.to_owned();
+            connect_futures.push(
+                async move {
+                    let conn = Self::create_relay_quic(
+                        &peer_quic,
+                        uuid_quic,
+                        rs_quic,
+                        &key_quic,
+                        conn_type,
+                        ipv4,
+                    )
+                    .await?;
+                    Ok((conn, None, "QUIC"))
+                }
+                .boxed()
+            );
+
+            let peer_c = peer.to_owned();
+            let uuid_c = uuid.clone();
+            let rs_c = relay_server.clone();
+            let key_c = key.to_owned();
+            connect_futures.push(
+                async move {
+                    // 若 QUIC 已启用，给 Native QUIC 预留 500ms 优先建立时间，防止并发并发赛马重复握手
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    let res = Self::create_relay_kcp(
+                        &peer_c,
+                        uuid_c,
+                        rs_c,
+                        &key_c,
+                        conn_type,
+                        ipv4,
+                        0x00, // ClientToServer direction
+                    )
+                    .await?;
+                    Ok(res)
+                }
+                .boxed()
+            );
+        }
+        
+        {
+            let peer_c = peer.to_owned();
+            let uuid_c = uuid.clone();
+            let rs_c = relay_server.clone();
+            let key_c = key.to_owned();
+            connect_futures.push(
+                async move {
+                    if try_udp {
+                        tokio::time::sleep(Duration::from_millis(1000)).await;
+                    }
+                    let res = Self::create_relay(
+                        &peer_c,
+                        uuid_c,
+                        rs_c,
+                        &key_c,
+                        conn_type,
+                        ipv4,
+                    )
+                    .await?;
+                    Ok((res, None, "Relay"))
+                }
+                .boxed()
+            );
+        }
+        
+        let (conn, kcp, typ) = match hbb_common::futures::future::select_ok(connect_futures).await {
+            Ok(res) => (res.0 .0, res.0 .1, res.0 .2),
+            Err(e) => return Err(e),
+        };
+        Ok((conn, kcp, typ))
     }
 
     /// Create a relay connection to the server.
@@ -1880,6 +2026,87 @@ impl Client {
         });
         conn.send(&msg_out).await?;
         Ok(conn)
+    }
+
+    pub async fn create_relay_quic(
+        peer: &str,
+        uuid: String,
+        relay_server: String,
+        key: &str,
+        conn_type: ConnType,
+        _ipv4: bool,
+    ) -> ResultType<Stream> {
+        let addr_str = check_port(relay_server, 4433);
+        let addr: SocketAddr = addr_str.parse().unwrap_or_else(|_| "192.168.201.131:4433".parse().unwrap());
+        log::info!("🚀 [NATIVE-QUIC-CLIENT] Initiating Native QUIC Relay connection to {}", addr);
+        let mut conn = hbb_common::socket_client::connect_quic(
+            addr,
+            "192.168.201.131",
+            CONNECT_TIMEOUT,
+        )
+        .await
+        .with_context(|| "Failed to connect to QUIC relay server")?;
+        let mut msg_out = RendezvousMessage::new();
+        msg_out.set_request_relay(RequestRelay {
+            licence_key: key.to_owned(),
+            id: peer.to_owned(),
+            uuid,
+            conn_type: conn_type.into(),
+            ..Default::default()
+        });
+        conn.send(&msg_out).await?;
+        log::info!("🎉 [NATIVE-QUIC-CLIENT] Native RequestRelay sent successfully over QUIC stream!");
+        Ok(conn)
+    }
+
+    pub(crate) async fn create_relay_kcp(
+        peer: &str,
+        uuid: String,
+        relay_server: String,
+        key: &str,
+        conn_type: ConnType,
+        ipv4: bool,
+        direction: u8,
+    ) -> ResultType<(Stream, Option<KcpStream>, &'static str)> {
+        let session_id = {
+            use std::collections::hash_map::DefaultHasher;
+            use std::hash::{Hash, Hasher};
+            let mut hasher = DefaultHasher::new();
+            uuid.hash(&mut hasher);
+            hasher.finish()
+        };
+
+        let local_addr = if ipv4 { "0.0.0.0:0" } else { "[::]:0" };
+        let udp_socket = UdpSocket::bind(local_addr).await?;
+        let target_addr = ipv4_to_ipv6(check_port(relay_server, RELAY_PORT), ipv4);
+        udp_socket.connect(target_addr).await?;
+        
+        let actual_key = if key.is_empty() {
+            config::RS_PUB_KEY
+        } else {
+            key
+        };
+        let (kcp_stream, stream) = KcpStream::connect(
+            Arc::new(udp_socket),
+            Duration::from_millis(CONNECT_TIMEOUT),
+            Some(session_id),
+            Some(actual_key.to_string()),
+            1, // Channel 1: Control
+            direction,
+        ).await?;
+        
+        let mut msg_out = RendezvousMessage::new();
+        msg_out.set_request_relay(RequestRelay {
+            licence_key: key.to_owned(),
+            id: peer.to_owned(),
+            uuid,
+            conn_type: conn_type.into(),
+            ..Default::default()
+        });
+        
+        let mut wrapped_stream = stream;
+        wrapped_stream.send(&msg_out).await?;
+        Ok((wrapped_stream, Some(kcp_stream), "KCP"))
     }
 
     #[inline]
@@ -5584,7 +5811,7 @@ async fn udp_nat_connect(
             log::debug!("{err}");
             anyhow!(err)
         })?;
-    let res = KcpStream::connect(socket, Duration::from_millis(ms_timeout))
+    let res = KcpStream::connect(socket, Duration::from_millis(ms_timeout), None, None, 0, 0x00)
         .await
         .map_err(|err| {
             log::debug!("Failed to connect KCP stream: {}", err);

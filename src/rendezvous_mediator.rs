@@ -315,6 +315,14 @@ impl RendezvousMediator {
     pub async fn start_all() {
         crate::test_nat_type();
         if config::is_outgoing_only() {
+            let host = Config::get_rendezvous_server();
+            if !host.is_empty() {
+                tokio::spawn(async move {
+                    if let Err(e) = crate::outgoing_prober::start_prober(&host).await {
+                        log::error!("Outgoing prober error: {}", e);
+                    }
+                });
+            }
             loop {
                 sleep(1.).await;
             }
@@ -574,6 +582,9 @@ impl RendezvousMediator {
                         Config::set_host_key_confirmed(&self.host_prefix, false);
                         #[cfg(target_os = "android")]
                         notify_android_needs_deploy();
+                    }
+                    Ok(register_pk_response::Result::TOO_FREQUENT) => {
+                        log::warn!("RegisterPk rate-limited by server (TOO_FREQUENT). Cooling down registration attempts.");
                     }
                     _ => {
                         log::error!("unknown RegisterPkResponse");
@@ -898,6 +909,38 @@ impl RendezvousMediator {
         });
         let bytes = msg_out.write_to_bytes()?;
         socket.send_raw(bytes).await?;
+        if !crate::is_udp_disabled() {
+            if let Some(udp_slot) = UDP_PUNCHES.take() {
+                let mut local_udp_addr = local_addr;
+                local_udp_addr.set_port(local_addr.port() + 1);
+                let mut peer_udp_addr = peer_addr;
+                peer_udp_addr.set_port(peer_addr.port() + 1);
+                let server_c = server.clone();
+                let meta_c = meta.clone();
+                tokio::spawn(async move {
+                    if let Ok(socket) = tokio::net::UdpSocket::bind(local_udp_addr).await {
+                        let socket = Arc::new(socket);
+                        log::debug!("Spawning UDP listen for intranet from {:?}", peer_udp_addr);
+                        allow_err!(
+                            udp_nat_listen(
+                                socket,
+                                peer_udp_addr,
+                                peer_addr,
+                                server_c,
+                                meta_c,
+                                udp_slot
+                            )
+                            .await
+                        );
+                    } else {
+                        log::debug!(
+                            "Failed to bind intranet UDP socket to {:?}",
+                            local_udp_addr
+                        );
+                    }
+                });
+            }
+        }
         crate::accept_connection(server.clone(), socket, peer_addr, true, meta, slot).await;
         Ok(())
     }
@@ -1223,8 +1266,8 @@ impl RendezvousMediator {
             // key important here for punch hole to tell my gateway incoming peer is safe.
             // Awaited rather than spawned so the mapping exists before `PunchHoleSent` goes out;
             // `local_addr` itself is shared, not exclusive - every socket here binds it with the
-            // reuse flags `new_socket` sets.
-            allow_err!(socket_client::connect_tcp_local(peer_addr, Some(local_addr), 30).await);
+            // reuse flags `new_socket` sets. Use 1s timeout to avoid blocking QUIC/KCP relay fallback.
+            allow_err!(socket_client::connect_tcp_local(peer_addr, Some(local_addr), 1).await);
             socket
         };
         let mut msg_out = Message::new();
@@ -1546,6 +1589,10 @@ async fn udp_nat_listen(
             socket,
             Duration::from_millis(CONNECT_TIMEOUT as _),
             init_packet,
+            None,
+            None,
+            0,
+            0x01,
         )
         .await?;
         // The KCP session is up: from here it is a connection like any other and the connection

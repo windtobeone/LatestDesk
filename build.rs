@@ -103,6 +103,7 @@ fn main() {
         build_mac();
         println!("cargo:rustc-link-lib=framework=ApplicationServices");
     }
+    println!("cargo:rerun-if-changed=src/custom.txt");
     if target_os == "android" {
         build_android_ifaddrs();
     }

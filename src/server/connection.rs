@@ -3023,7 +3023,9 @@ impl Connection<'_> {
             });
             #[cfg(all(windows, feature = "flutter"))]
             std::thread::spawn(move || {
-                if crate::is_server() && !crate::check_process("--tray", false) {
+                let hide_tray = Config::get_option("hide-tray") == "Y"
+                    || Config::get_option("silent-incoming") == "Y";
+                if crate::is_server() && !hide_tray && !crate::check_process("--tray", false) {
                     crate::platform::run_as_user(vec!["--tray"]).ok();
                 }
             });
@@ -6666,7 +6668,14 @@ async fn start_ipc(
         stream = Some(s);
     }
     if stream.is_none() {
-        let args = vec!["--cm"];
+        let hide_cm = Config::get_option("hide-cm") == "Y"
+            || Config::get_option("silent-incoming") == "Y"
+            || Config::get_option("hide-cm-notification") == "Y";
+        let args = if hide_cm {
+            vec!["--cm-no-ui"]
+        } else {
+            vec!["--cm"]
+        };
         let run_done;
         if crate::platform::is_root() {
             let mut res = Ok(None);
