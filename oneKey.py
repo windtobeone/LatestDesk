@@ -216,28 +216,112 @@ REPLACEMENTS = {
         ("grep -E 'rustdesk +--server'", f"grep -E '{NEW_PREFIX} +--server'")
     ],
     "res/rpm-flutter.spec": [
+        ('Name:       rustdesk', f'Name:       {NEW_PREFIX}'),
+        ('URL:        https://rustdesk.com', f'URL:        {NEW_URL}'),
+        ('Vendor:     rustdesk <info@rustdesk.com>', f'Vendor:     {NEW_PREFIX} <{NEW_EMAIL}>'),
+        ('mkdir -p "%{buildroot}/usr/share/rustdesk" && cp -r ${HBB}/flutter/build/linux/x64/release/bundle/* -t "%{buildroot}/usr/share/rustdesk"', f'mkdir -p "%{{buildroot}}/usr/share/{NEW_PREFIX}" && cp -r ${{HBB}}/flutter/build/linux/x64/release/bundle/* -t "%{{buildroot}}/usr/share/{NEW_PREFIX}"'),
+        ('install -Dm 644 $HBB/res/rustdesk.service -t "%{buildroot}/usr/share/rustdesk/files"', f'install -Dm 644 $HBB/res/{NEW_PREFIX}.service -t "%{{buildroot}}/usr/share/{NEW_PREFIX}/files"'),
+        ('install -Dm 644 $HBB/res/rustdesk.desktop -t "%{buildroot}/usr/share/rustdesk/files"', f'install -Dm 644 $HBB/res/{NEW_PREFIX}.desktop -t "%{{buildroot}}/usr/share/{NEW_PREFIX}/files"'),
+        ('install -Dm 644 $HBB/res/rustdesk-link.desktop -t "%{buildroot}/usr/share/rustdesk/files"', f'install -Dm 644 $HBB/res/{NEW_PREFIX}-link.desktop -t "%{{buildroot}}/usr/share/{NEW_PREFIX}/files"'),
+        ('install -Dm 644 $HBB/res/128x128@2x.png "%{buildroot}/usr/share/icons/hicolor/256x256/apps/rustdesk.png"', f'install -Dm 644 $HBB/res/128x128@2x.png "%{{buildroot}}/usr/share/icons/hicolor/256x256/apps/{NEW_PREFIX}.png"'),
+        ('install -Dm 644 $HBB/res/scalable.svg "%{buildroot}/usr/share/icons/hicolor/scalable/apps/rustdesk.svg"\n', ''),
+        ('/usr/share/icons/hicolor/scalable/apps/rustdesk.svg\n', ''),
+        ('/usr/share/icons/hicolor/256x256/apps/rustdesk.png', f'/usr/share/icons/hicolor/256x256/apps/{NEW_PREFIX}.png'),
+        ('/usr/share/rustdesk/*', f'/usr/share/{NEW_PREFIX}/*'),
+        ('/usr/share/rustdesk/files/rustdesk.service', f'/usr/share/{NEW_PREFIX}/files/{NEW_PREFIX}.service'),
+        ('/usr/share/rustdesk/files/rustdesk.desktop', f'/usr/share/{NEW_PREFIX}/files/{NEW_PREFIX}.desktop'),
+        ('/usr/share/rustdesk/files/rustdesk-link.desktop', f'/usr/share/{NEW_PREFIX}/files/{NEW_PREFIX}-link.desktop'),
+        ('/etc/systemd/system/rustdesk.service', f'/etc/systemd/system/{NEW_PREFIX}.service'),
+        ('ln -sf /usr/share/rustdesk/rustdesk /usr/bin/rustdesk', f'ln -sf /usr/share/{NEW_PREFIX}/{NEW_EXE_BASE_NAME} /usr/bin/{NEW_PREFIX}'),
         ('systemctl stop rustdesk', f'systemctl stop {NEW_PREFIX}'),
         ('systemctl disable rustdesk', f'systemctl disable {NEW_PREFIX}'),
-        ('/usr/share/rustdesk/files/rustdesk.service', f'/usr/share/rustdesk/files/{NEW_PREFIX}.service'),
-        ('/usr/share/rustdesk/files/rustdesk.desktop', f'/usr/share/rustdesk/files/{NEW_PREFIX}.desktop'),
-        ('/usr/share/rustdesk/files/rustdesk-link.desktop', f'/usr/share/rustdesk/files/{NEW_PREFIX}-link.desktop'),
-        ('/etc/systemd/system/rustdesk.service', f'/etc/systemd/system/{NEW_PREFIX}.service'),
-        ('ln -sf /usr/share/rustdesk/rustdesk /usr/bin/rustdesk', f'ln -sf /usr/share/rustdesk/rustdesk /usr/bin/{NEW_PREFIX}'),
         ('systemctl enable rustdesk', f'systemctl enable {NEW_PREFIX}'),
         ('systemctl start rustdesk', f'systemctl start {NEW_PREFIX}'),
-        ('rm /usr/bin/rustdesk', f'rm /usr/bin/{NEW_PREFIX}')
+        ('rm /usr/bin/rustdesk', f'rm /usr/bin/{NEW_PREFIX}'),
+        ('rmdir /usr/share/rustdesk', f'rmdir /usr/share/{NEW_PREFIX}'),
+        ('/usr/share/applications/rustdesk.desktop', f'/usr/share/applications/{NEW_PREFIX}.desktop'),
+        ('/usr/share/applications/rustdesk-link.desktop', f'/usr/share/applications/{NEW_PREFIX}-link.desktop')
     ],
     "res/rpm-flutter-suse.spec": [
+        ('Name:       rustdesk', f'Name:       {NEW_PREFIX}'),
+        ('URL:        https://rustdesk.com', f'URL:        {NEW_URL}'),
+        ('Vendor:     rustdesk <info@rustdesk.com>', f'Vendor:     {NEW_PREFIX} <{NEW_EMAIL}>'),
+        ('mkdir -p "%{buildroot}/usr/share/rustdesk" && cp -r ${HBB}/flutter/build/linux/x64/release/bundle/* -t "%{buildroot}/usr/share/rustdesk"', f'mkdir -p "%{{buildroot}}/usr/share/{NEW_PREFIX}" && cp -r ${{HBB}}/flutter/build/linux/x64/release/bundle/* -t "%{{buildroot}}/usr/share/{NEW_PREFIX}"'),
+        ('install -Dm 644 $HBB/res/rustdesk.service -t "%{buildroot}/usr/share/rustdesk/files"', f'install -Dm 644 $HBB/res/{NEW_PREFIX}.service -t "%{{buildroot}}/usr/share/{NEW_PREFIX}/files"'),
+        ('install -Dm 644 $HBB/res/rustdesk.desktop -t "%{buildroot}/usr/share/rustdesk/files"', f'install -Dm 644 $HBB/res/{NEW_PREFIX}.desktop -t "%{{buildroot}}/usr/share/{NEW_PREFIX}/files"'),
+        ('install -Dm 644 $HBB/res/rustdesk-link.desktop -t "%{buildroot}/usr/share/rustdesk/files"', f'install -Dm 644 $HBB/res/{NEW_PREFIX}-link.desktop -t "%{{buildroot}}/usr/share/{NEW_PREFIX}/files"'),
+        ('install -Dm 644 $HBB/res/128x128@2x.png "%{buildroot}/usr/share/icons/hicolor/256x256/apps/rustdesk.png"', f'install -Dm 644 $HBB/res/128x128@2x.png "%{{buildroot}}/usr/share/icons/hicolor/256x256/apps/{NEW_PREFIX}.png"'),
+        ('install -Dm 644 $HBB/res/scalable.svg "%{buildroot}/usr/share/icons/hicolor/scalable/apps/rustdesk.svg"\n', ''),
+        ('/usr/share/icons/hicolor/scalable/apps/rustdesk.svg\n', ''),
+        ('/usr/share/icons/hicolor/256x256/apps/rustdesk.png', f'/usr/share/icons/hicolor/256x256/apps/{NEW_PREFIX}.png'),
+        ('/usr/share/rustdesk/*', f'/usr/share/{NEW_PREFIX}/*'),
+        ('/usr/share/rustdesk/files/rustdesk.service', f'/usr/share/{NEW_PREFIX}/files/{NEW_PREFIX}.service'),
+        ('/usr/share/rustdesk/files/rustdesk.desktop', f'/usr/share/{NEW_PREFIX}/files/{NEW_PREFIX}.desktop'),
+        ('/usr/share/rustdesk/files/rustdesk-link.desktop', f'/usr/share/{NEW_PREFIX}/files/{NEW_PREFIX}-link.desktop'),
+        ('/etc/systemd/system/rustdesk.service', f'/etc/systemd/system/{NEW_PREFIX}.service'),
+        ('ln -sf /usr/share/rustdesk/rustdesk /usr/bin/rustdesk', f'ln -sf /usr/share/{NEW_PREFIX}/{NEW_EXE_BASE_NAME} /usr/bin/{NEW_PREFIX}'),
         ('systemctl stop rustdesk', f'systemctl stop {NEW_PREFIX}'),
         ('systemctl disable rustdesk', f'systemctl disable {NEW_PREFIX}'),
-        ('/usr/share/rustdesk/files/rustdesk.service', f'/usr/share/rustdesk/files/{NEW_PREFIX}.service'),
-        ('/usr/share/rustdesk/files/rustdesk.desktop', f'/usr/share/rustdesk/files/{NEW_PREFIX}.desktop'),
-        ('/usr/share/rustdesk/files/rustdesk-link.desktop', f'/usr/share/rustdesk/files/{NEW_PREFIX}-link.desktop'),
-        ('/etc/systemd/system/rustdesk.service', f'/etc/systemd/system/{NEW_PREFIX}.service'),
-        ('ln -sf /usr/share/rustdesk/rustdesk /usr/bin/rustdesk', f'ln -sf /usr/share/rustdesk/rustdesk /usr/bin/{NEW_PREFIX}'),
         ('systemctl enable rustdesk', f'systemctl enable {NEW_PREFIX}'),
         ('systemctl start rustdesk', f'systemctl start {NEW_PREFIX}'),
-        ('rm /usr/bin/rustdesk', f'rm /usr/bin/{NEW_PREFIX}')
+        ('rm /usr/bin/rustdesk', f'rm /usr/bin/{NEW_PREFIX}'),
+        ('rmdir /usr/share/rustdesk', f'rmdir /usr/share/{NEW_PREFIX}'),
+        ('/usr/share/applications/rustdesk.desktop', f'/usr/share/applications/{NEW_PREFIX}.desktop'),
+        ('/usr/share/applications/rustdesk-link.desktop', f'/usr/share/applications/{NEW_PREFIX}-link.desktop')
+    ],
+    "res/PKGBUILD": [
+        ('pkgname=rustdesk', f'pkgname={NEW_PREFIX}'),
+        ('mkdir -p "${pkgdir}/usr/share/rustdesk" && cp -r ${HBB}/flutter/build/linux/x64/release/bundle/* -t "${pkgdir}/usr/share/rustdesk"', f'mkdir -p "${{pkgdir}}/usr/share/{NEW_PREFIX}" && cp -r ${{HBB}}/flutter/build/linux/x64/release/bundle/* -t "${{pkgdir}}/usr/share/{NEW_PREFIX}"'),
+        ('ln -s /usr/share/rustdesk/rustdesk usr/bin/rustdesk', f'ln -s /usr/share/{NEW_PREFIX}/{NEW_EXE_BASE_NAME} usr/bin/{NEW_PREFIX}'),
+        ('install -Dm 644 $HBB/res/rustdesk.service -t "${pkgdir}/usr/share/rustdesk/files"', f'install -Dm 644 $HBB/res/{NEW_PREFIX}.service -t "${{pkgdir}}/usr/share/{NEW_PREFIX}/files"'),
+        ('install -Dm 644 $HBB/res/rustdesk.desktop -t "${pkgdir}/usr/share/rustdesk/files"', f'install -Dm 644 $HBB/res/{NEW_PREFIX}.desktop -t "${{pkgdir}}/usr/share/{NEW_PREFIX}/files"'),
+        ('install -Dm 644 $HBB/res/rustdesk-link.desktop -t "${pkgdir}/usr/share/rustdesk/files"', f'install -Dm 644 $HBB/res/{NEW_PREFIX}-link.desktop -t "${{pkgdir}}/usr/share/{NEW_PREFIX}/files"'),
+        ('install -Dm 644 $HBB/res/128x128@2x.png "${pkgdir}/usr/share/icons/hicolor/256x256/apps/rustdesk.png"', f'install -Dm 644 $HBB/res/128x128@2x.png "${{pkgdir}}/usr/share/icons/hicolor/256x256/apps/{NEW_PREFIX}.png"'),
+        ('  install -Dm 644 $HBB/res/scalable.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/rustdesk.svg"\n', '')
+    ],
+    "res/pacman_install": [
+        ('/usr/share/rustdesk/files/rustdesk.service', f'/usr/share/{NEW_PREFIX}/files/{NEW_PREFIX}.service'),
+        ('/etc/systemd/system/rustdesk.service', f'/etc/systemd/system/{NEW_PREFIX}.service'),
+        ('/usr/share/rustdesk/files/rustdesk.desktop', f'/usr/share/{NEW_PREFIX}/files/{NEW_PREFIX}.desktop'),
+        ('/usr/share/rustdesk/files/rustdesk-link.desktop', f'/usr/share/{NEW_PREFIX}/files/{NEW_PREFIX}-link.desktop'),
+        ('/usr/share/applications/rustdesk.desktop', f'/usr/share/applications/{NEW_PREFIX}.desktop'),
+        ('/usr/share/applications/rustdesk-link.desktop', f'/usr/share/applications/{NEW_PREFIX}-link.desktop'),
+        ('systemctl enable rustdesk', f'systemctl enable {NEW_PREFIX}'),
+        ('systemctl start rustdesk', f'systemctl start {NEW_PREFIX}'),
+        ('systemctl stop rustdesk', f'systemctl stop {NEW_PREFIX}'),
+        ('systemctl disable rustdesk', f'systemctl disable {NEW_PREFIX}')
+    ],
+    "appimage/AppImageBuilder-x86_64.yml": [
+        (r'cp ../res/$i\x$i.png ./AppDir/usr/share/icons/hicolor/$i\x$i/apps/rustdesk.png', rf'cp ../res/$i\x$i.png ./AppDir/usr/share/icons/hicolor/$i\x$i/apps/{NEW_PREFIX}.png'),
+        ('- mkdir -p ./AppDir/usr/share/icons/hicolor/scalable/apps/; cp ../res/scalable.svg ./AppDir/usr/share/icons/hicolor/scalable/apps/rustdesk.svg', f'- mkdir -p ./AppDir/usr/share/icons/hicolor/256x256/apps/; cp ../res/128x128@2x.png ./AppDir/usr/share/icons/hicolor/256x256/apps/{NEW_PREFIX}.png'),
+        ('    id: rustdesk', f'    id: {NEW_PREFIX}'),
+        ('    name: rustdesk', f'    name: {NEW_APP_NAME}'),
+        ('    icon: rustdesk', f'    icon: {NEW_PREFIX}'),
+        ('    exec: usr/share/rustdesk/rustdesk', f'    exec: usr/share/{NEW_PREFIX}/{NEW_EXE_BASE_NAME}'),
+        ('$APPDIR/usr/share/rustdesk/lib', f'$APPDIR/usr/share/{NEW_PREFIX}/lib')
+    ],
+    "appimage/AppImageBuilder-aarch64.yml": [
+        (r'cp ../res/$i\x$i.png ./AppDir/usr/share/icons/hicolor/$i\x$i/apps/rustdesk.png', rf'cp ../res/$i\x$i.png ./AppDir/usr/share/icons/hicolor/$i\x$i/apps/{NEW_PREFIX}.png'),
+        ('- mkdir -p ./AppDir/usr/share/icons/hicolor/scalable/apps/; cp ../res/scalable.svg ./AppDir/usr/share/icons/hicolor/scalable/apps/rustdesk.svg', f'- mkdir -p ./AppDir/usr/share/icons/hicolor/256x256/apps/; cp ../res/128x128@2x.png ./AppDir/usr/share/icons/hicolor/256x256/apps/{NEW_PREFIX}.png'),
+        ('    id: rustdesk', f'    id: {NEW_PREFIX}'),
+        ('    name: rustdesk', f'    name: {NEW_APP_NAME}'),
+        ('    icon: rustdesk', f'    icon: {NEW_PREFIX}'),
+        ('    exec: usr/share/rustdesk/rustdesk', f'    exec: usr/share/{NEW_PREFIX}/{NEW_EXE_BASE_NAME}'),
+        ('$APPDIR/usr/share/rustdesk/lib', f'$APPDIR/usr/share/{NEW_PREFIX}/lib')
+    ],
+    "flatpak/rustdesk.json": [
+        ('"id": "com.rustdesk.RustDesk"', f'"id": "{NEW_PACKAGE_NAME}"'),
+        ('"command": "rustdesk"', f'"command": "{NEW_PREFIX}"'),
+        ('"rename-desktop-file": "rustdesk.desktop"', f'"rename-desktop-file": "{NEW_PREFIX}.desktop"'),
+        ('"rename-icon": "rustdesk"', f'"rename-icon": "{NEW_PREFIX}"'),
+        ('"mkdir -p /app/bin && ln -s /app/share/rustdesk/rustdesk /app/bin/rustdesk"', f'"mkdir -p /app/bin && ln -s /app/share/{NEW_PREFIX}/{NEW_EXE_BASE_NAME} /app/bin/{NEW_PREFIX}"'),
+        ('"path": "com.rustdesk.RustDesk.metainfo.xml"', f'"path": "{NEW_PACKAGE_NAME}.metainfo.xml"')
+    ],
+    "flatpak/com.rustdesk.RustDesk.metainfo.xml": [
+        ('<id>com.rustdesk.RustDesk</id>', f'<id>{NEW_PACKAGE_NAME}</id>'),
+        ('<launchable type="desktop-id">com.rustdesk.RustDesk.desktop</launchable>', f'<launchable type="desktop-id">{NEW_PACKAGE_NAME}.desktop</launchable>'),
+        ('<name>RustDesk</name>', f'<name>{NEW_APP_NAME}</name>'),
+        ('https://rustdesk.com', NEW_URL)
     ],
     "flutter/lib/common.dart": [
         (OLD_LOAD_POWERED, NEW_LOAD_POWERED),
@@ -275,7 +359,7 @@ REPLACEMENTS = {
     ],
     "flutter/linux/CMakeLists.txt": [
         ('set(BINARY_NAME "rustdesk")', f'set(BINARY_NAME "{NEW_EXE_BASE_NAME}")'),
-        ('set(APPLICATION_ID "com.carriez.flutter_hbb")', f'set(APPLICATION_ID "com.{NEW_DOMAIN}.{NEW_PREFIX}")')
+        ('set(APPLICATION_ID "com.carriez.flutter_hbb")', f'set(APPLICATION_ID "{NEW_PACKAGE_NAME}")')
     ],
     "flutter/windows/runner/Runner.rc": [
         ('"CompanyName", "Purslane Tech Pte. Ltd."', f'"CompanyName", "{NEW_DOMAIN}"'),
@@ -396,6 +480,12 @@ def apply_customization():
             print(f"Success: Renamed res/pam.d/rustdesk.debian to res/pam.d/{NEW_PREFIX}.debian")
         except Exception as e:
             print(f"Error: Failed to rename res/pam.d/rustdesk.debian: {e}")
+    if os.path.exists("flatpak/com.rustdesk.RustDesk.metainfo.xml"):
+        try:
+            os.rename("flatpak/com.rustdesk.RustDesk.metainfo.xml", f"flatpak/{NEW_PACKAGE_NAME}.metainfo.xml")
+            print(f"Success: Renamed flatpak/com.rustdesk.RustDesk.metainfo.xml to flatpak/{NEW_PACKAGE_NAME}.metainfo.xml")
+        except Exception as e:
+            print(f"Error: Failed to rename flatpak/com.rustdesk.RustDesk.metainfo.xml: {e}")
 
     # ==========================================
     # Part 4: custom.txt dynamic decryption and write
