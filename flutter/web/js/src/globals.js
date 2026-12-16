@@ -2,6 +2,7 @@ import Connection from "./connection";
 import _sodium from "libsodium-wrappers";
 import { CursorData } from "./message";
 import { loadVp9 } from "./codec";
+import { probeWebCodecsCapabilities } from "./webcodecs";
 import { checkIfRetry, version } from "./gen_js_from_hbb";
 import { initZstd, translate } from "./common";
 import {
@@ -71,6 +72,13 @@ export function pushEvent(name, payload) {
   onGlobalEvent(JSON.stringify(payload));
 }
 
+const EMPTY_RGBA = new Uint8Array(0);
+let nativeCanvasActive = false;
+let firstNativeFrameNotified = false;
+let nativeVideoHost = null;
+let canvas2d = null;
+let ctx2d = null;
+let canvasGl = null;
 let yuvWorker;
 let yuvCanvas;
 let gl;
@@ -78,25 +86,93 @@ let pixels;
 let flipPixels;
 let oldSize;
 export let canvas;
-if (YUVCanvas.WebGLFrameSink.isAvailable()) {
-  canvas = document.createElement('canvas');
-  yuvCanvas = YUVCanvas.attach(canvas, { webGL: true });
-  gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
-  console.log("FFI WebGL context initialized:", gl);
-} else {
-  yuvWorker = new Worker("./yuv.js");
+
+function applyCanvasStyle(el) {
+  el.style.position = "absolute";
+  el.style.inset = "0";
+  el.style.width = "100%";
+  el.style.height = "100%";
+  el.style.display = "none";
+  el.style.pointerEvents = "none";
+  el.style.background = "transparent";
 }
-let testSpeed = [0, 0];
+
+function ensureNativeVideoHost() {
+  if (typeof document === "undefined") return null;
+  if (!nativeVideoHost) {
+    nativeVideoHost = document.createElement("div");
+    nativeVideoHost.id = "rustdesk-native-video-host";
+    nativeVideoHost.style.position = "relative";
+    nativeVideoHost.style.width = "100%";
+    nativeVideoHost.style.height = "100%";
+    nativeVideoHost.style.display = "block";
+    nativeVideoHost.style.pointerEvents = "none";
+    nativeVideoHost.style.overflow = "hidden";
+    nativeVideoHost.style.background = "transparent";
+  }
+  return nativeVideoHost;
+}
+
+function ensureCanvas2d(width, height) {
+  if (typeof document === "undefined") return null;
+  const host = ensureNativeVideoHost();
+  if (!canvas2d) {
+    canvas2d = document.createElement("canvas");
+    applyCanvasStyle(canvas2d);
+    if (host) host.appendChild(canvas2d);
+    ctx2d = canvas2d.getContext("2d", { alpha: false, desynchronized: true });
+  }
+  if (width > 0 && height > 0 && (canvas2d.width !== width || canvas2d.height !== height)) {
+    canvas2d.width = width;
+    canvas2d.height = height;
+  }
+  return canvas2d;
+}
+
+function initGlCanvas(width, height) {
+  if (typeof document === "undefined") return;
+  if (!YUVCanvas.WebGLFrameSink.isAvailable()) {
+    if (!yuvWorker) {
+      yuvWorker = new Worker("./yuv.js");
+    }
+    return;
+  }
+  const host = ensureNativeVideoHost();
+  if (canvasGl && canvasGl.parentNode) {
+    canvasGl.parentNode.removeChild(canvasGl);
+  }
+  canvasGl = document.createElement("canvas");
+  applyCanvasStyle(canvasGl);
+  if (width > 0 && height > 0) {
+    canvasGl.width = width;
+    canvasGl.height = height;
+  }
+  if (host) host.appendChild(canvasGl);
+  yuvCanvas = YUVCanvas.attach(canvasGl, { webGL: true });
+  gl = canvasGl.getContext("webgl") || canvasGl.getContext("experimental-webgl");
+  canvas = canvasGl;
+}
+
+function showActiveCanvas(mode) {
+  if (canvas2d) {
+    canvas2d.style.display = mode === "2d" ? "block" : "none";
+  }
+  if (canvasGl) {
+    canvasGl.style.display = mode === "gl" ? "block" : "none";
+  }
+  canvas = mode === "2d" ? canvas2d : canvasGl;
+}
+
+initGlCanvas(0, 0);
+
 let lastWidth = 0;
 let lastHeight = 0;
 
-export function draw(frame) {
-  const displayWidth = frame.format.displayWidth;
-  const displayHeight = frame.format.displayHeight;
+function syncDisplayDimensions(displayWidth, displayHeight) {
   if (displayWidth !== lastWidth || displayHeight !== lastHeight) {
     lastWidth = displayWidth;
     lastHeight = displayHeight;
-    console.log("[globals.js] Display size changed to:", displayWidth, "x", displayHeight, "pushing sync_peer_info");
+    firstNativeFrameNotified = false;
     const displays = [{
       width: displayWidth,
       height: displayHeight,
@@ -105,62 +181,133 @@ export function draw(frame) {
       cursor_embedded: 0
     }];
     pushEvent("sync_peer_info", { displays });
-    if (YUVCanvas.WebGLFrameSink.isAvailable()) {
-      try {
-        canvas = document.createElement('canvas');
-        canvas.width = displayWidth;
-        canvas.height = displayHeight;
-        yuvCanvas = YUVCanvas.attach(canvas, { webGL: true });
-        gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
-        console.log("[globals.js] WebGL FrameSink re-initialized for new resolution:", displayWidth, "x", displayHeight);
-      } catch (e) {
-        console.error("[globals.js] Error re-initializing WebGL FrameSink:", e);
-      }
+    return true;
+  }
+  return false;
+}
+
+function notifyNativeFrameReadyIfNeeded() {
+  if (!firstNativeFrameNotified && typeof onRgba === "function") {
+    firstNativeFrameNotified = true;
+    onRgba(0, EMPTY_RGBA);
+  }
+}
+
+export function resetNativeVideoState() {
+  lastWidth = 0;
+  lastHeight = 0;
+  firstNativeFrameNotified = false;
+  if (ctx2d && canvas2d && canvas2d.width > 0 && canvas2d.height > 0) {
+    ctx2d.clearRect(0, 0, canvas2d.width, canvas2d.height);
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.getNativeVideoHost = () => ensureNativeVideoHost();
+  window.mountNativeVideoHost = (hostEl) => {
+    if (!hostEl) return;
+    nativeVideoHost = hostEl;
+    nativeVideoHost.style.position = "relative";
+    nativeVideoHost.style.width = "100%";
+    nativeVideoHost.style.height = "100%";
+    nativeVideoHost.style.display = "block";
+    nativeVideoHost.style.pointerEvents = "none";
+    nativeVideoHost.style.overflow = "hidden";
+    nativeVideoHost.style.background = "transparent";
+    if (canvas2d && canvas2d.parentNode !== nativeVideoHost) {
+      nativeVideoHost.appendChild(canvas2d);
+    }
+    if (canvasGl && canvasGl.parentNode !== nativeVideoHost) {
+      nativeVideoHost.appendChild(canvasGl);
+    }
+    nativeCanvasActive = true;
+    firstNativeFrameNotified = false;
+  };
+  window.setNativeCanvasActive = (active) => {
+    nativeCanvasActive = Boolean(active);
+    if (nativeCanvasActive) {
+      firstNativeFrameNotified = false;
+    }
+  };
+}
+
+/**
+ * Render a hardware-decoded WebCodecs VideoFrame directly to GPU 2D canvas (zero readPixels).
+ * Falls back to ImageData -> onRgba only when the Flutter native canvas host is not mounted
+ * (e.g., web-monitor iframe).
+ */
+export function drawVideoFrame(videoFrame) {
+  const displayWidth = videoFrame.displayWidth || videoFrame.codedWidth || 0;
+  const displayHeight = videoFrame.displayHeight || videoFrame.codedHeight || 0;
+  if (displayWidth <= 0 || displayHeight <= 0) return;
+
+  syncDisplayDimensions(displayWidth, displayHeight);
+  const c2d = ensureCanvas2d(displayWidth, displayHeight);
+  if (!c2d || !ctx2d) return;
+
+  if (nativeCanvasActive) {
+    showActiveCanvas("2d");
+    ctx2d.drawImage(videoFrame, 0, 0, displayWidth, displayHeight);
+    notifyNativeFrameReadyIfNeeded();
+    return;
+  }
+
+  // Fallback for pages without HtmlElementView host (e.g. web-monitor)
+  ctx2d.drawImage(videoFrame, 0, 0, displayWidth, displayHeight);
+  const imgData = ctx2d.getImageData(0, 0, displayWidth, displayHeight);
+  if (typeof onRgba === "function") {
+    onRgba(0, new Uint8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength));
+  }
+}
+
+export function draw(frame) {
+  const displayWidth = frame.format.displayWidth;
+  const displayHeight = frame.format.displayHeight;
+  const resized = syncDisplayDimensions(displayWidth, displayHeight);
+  if (resized && YUVCanvas.WebGLFrameSink.isAvailable()) {
+    try {
+      initGlCanvas(displayWidth, displayHeight);
+    } catch (e) {
+      console.error("[globals.js] Error re-initializing WebGL FrameSink:", e);
     }
   }
 
   if (yuvWorker) {
     // frame's (y/u/v).bytes already detached, can not transferrable any more.
     yuvWorker.postMessage(frame);
-  } else {
-    var tm0 = new Date().getTime();
+    return;
+  }
+
+  if (!yuvCanvas || !canvasGl) {
+    initGlCanvas(displayWidth, displayHeight);
+  }
+  if (!yuvCanvas || !canvasGl) return;
+
+  // Fast path: zero-readback GPU WebGL YUV shader straight to screen!
+  if (nativeCanvasActive) {
+    showActiveCanvas("gl");
     yuvCanvas.drawFrame(frame);
-    var width = canvas.width;
-    var height = canvas.height;
-    var size = width * height * 4;
-    if (size != oldSize) {
-      pixels = new Uint8Array(size);
-      flipPixels = new Uint8Array(size);
-      oldSize = size;
-    }
-    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-    if (testSpeed[0] % 30 === 0) {
-      console.log("FFI draw frame size:", width, "x", height, "first 16 bytes:", pixels.subarray(0, 16));
-    }
-    const row = width * 4;
-    const end = (height - 1) * row;
-    for (let i = 0; i < size; i += row) {
-      flipPixels.set(pixels.subarray(i, i + row), end - i);
-    }
-    onRgba(0, flipPixels);
-    testSpeed[1] += new Date().getTime() - tm0;
-    testSpeed[0] += 1;
-    if (testSpeed[0] > 30) {
-      console.log('gl: ' + parseInt('' + testSpeed[1] / testSpeed[0]));
-      testSpeed = [0, 0];
-    }
+    notifyNativeFrameReadyIfNeeded();
+    return;
   }
-  /*
-  var testCanvas = document.getElementById("test-yuv-decoder-canvas");
-  if (testCanvas && currentFrame) {
-    var ctx = testCanvas.getContext("2d");
-    testCanvas.width = frame.format.displayWidth;
-    testCanvas.height = frame.format.displayHeight;
-    var img = ctx.createImageData(testCanvas.width, testCanvas.height);
-    img.data.set(currentFrame);
-    ctx.putImageData(img, 0, 0);
+
+  // Legacy fallback path (web-monitor / non-native-host pages)
+  yuvCanvas.drawFrame(frame);
+  const width = canvasGl.width;
+  const height = canvasGl.height;
+  const size = width * height * 4;
+  if (size !== oldSize) {
+    pixels = new Uint8Array(size);
+    flipPixels = new Uint8Array(size);
+    oldSize = size;
   }
-  */
+  gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+  const row = width * 4;
+  const end = (height - 1) * row;
+  for (let i = 0; i < size; i += row) {
+    flipPixels.set(pixels.subarray(i, i + row), end - i);
+  }
+  onRgba(0, flipPixels);
 }
 
 export function sendOffCanvas(c) {
@@ -640,6 +787,7 @@ export function playAudio(packet) {
 
 window.init = async () => {
   parseCustomConfig(true);
+  const wcCaps = await probeWebCodecsCapabilities();
   if (yuvWorker) {
     yuvWorker.onmessage = (e) => {
       onRgba(0, e.data);
@@ -648,7 +796,9 @@ window.init = async () => {
   opusWorker.onmessage = (e) => {
     pcmPlayer.feed(e.data);
   }
-  loadVp9(() => { });
+  if (!wcCaps.vp9) {
+    loadVp9(() => { });
+  }
   await initZstd();
   console.log('init done');
   if (typeof window.onInitFinished === 'function') {

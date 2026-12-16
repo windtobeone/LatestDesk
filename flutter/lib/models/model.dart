@@ -1852,8 +1852,12 @@ class ImageModel with ChangeNotifier {
 
   addCallbackOnFirstImage(Function(String) cb) => callbacksOnFirstImage.add(cb);
 
-  clearImage() => _image = null;
+  clearImage() {
+    _image = null;
+    _webNativeInitialized = false;
+  }
 
+  bool _webNativeInitialized = false;
   bool _webDecodingRgba = false;
   final List<Uint8List> _webRgbaList = List.empty(growable: true);
   webOnRgba(int display, Uint8List rgba) async {
@@ -1876,6 +1880,23 @@ class ImageModel with ChangeNotifier {
   }
 
   onRgba(int display, Uint8List rgba) async {
+    // Fast-path sentinel from zero-readback Web native <canvas>: initialize viewStyle & cursor once,
+    // without allocating or decoding 8MB RGBA buffers through CanvasKit on every frame.
+    if (isWeb && rgba.isEmpty) {
+      if (!_webNativeInitialized) {
+        _webNativeInitialized = true;
+        if (isDesktop || isWebDesktop) {
+          await parent.target?.canvasModel.updateViewStyle();
+          await parent.target?.canvasModel.updateScrollStyle();
+          await parent.target?.canvasModel.initializeEdgeScrollEdgeThickness();
+        }
+        if (parent.target != null) {
+          await initializeCursorAndCanvas(parent.target!);
+        }
+        notifyListeners();
+      }
+      return;
+    }
     try {
       await decodeAndUpdate(display, rgba);
     } catch (e) {

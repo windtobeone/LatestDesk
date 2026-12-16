@@ -3,6 +3,12 @@ import WebTransportSocket from "./webtransport";
 import * as message from "./message.js";
 import * as rendezvous from "./rendezvous.js";
 import { loadVp9 } from "./codec";
+import {
+  WebCodecsVideoDecoder,
+  VideoCodecKind,
+  getCachedWebCodecsCapabilities,
+  probeWebCodecsCapabilities,
+} from "./webcodecs";
 import * as sha256 from "fast-sha256";
 import * as globals from "./globals";
 import { decompress, mapKey, sleep } from "./common";
@@ -30,9 +36,7 @@ if (typeof window !== "undefined") {
 }
 
 export default class Connection {
-  _msgs: any[];
   _ws: Websock | undefined;
-  _interval: any;
   _id: string;
   _hash: message.Hash | undefined;
   _msgbox: MsgboxCallback;
@@ -40,9 +44,14 @@ export default class Connection {
   _peerInfo: message.PeerInfo | undefined;
   _firstFrame: Boolean | undefined;
   _videoDecoder: any;
+  _webCodecsDecoder: WebCodecsVideoDecoder | undefined;
+  _webCodecsDisabled: boolean = false;
+  _activeCodecName: string = "VP9";
+  _ogvLoading: boolean = false;
+  _pendingMouseMove: { x: number; y: number; modifiers: message.ControlKey[] } | null = null;
+  _mouseMoveRaf: number | null = null;
   _password: Uint8Array | undefined;
   _options: any;
-  _videoTestSpeed: number[];
   _display: number;
   _rawPassword: string | undefined;
   _keyboardCaptureActive: boolean = false;
@@ -57,7 +66,6 @@ export default class Connection {
   _lastDelay: number = 0;
   _targetBitrate: number = 0;
   _qualityInterval?: any;
-  //_cursors: { [name: number]: any };
 
   isViewOnly(): boolean {
     if (iframeViewOnly) {
@@ -148,12 +156,9 @@ export default class Connection {
   constructor() {
     this._msgbox = globals.msgbox;
     this._draw = globals.draw;
-    this._msgs = [];
     this._id = "";
-    this._videoTestSpeed = [0, 0];
     this._display = 0;
     this._options = {};
-    //this._cursors = {};
     this.bindKeyboardHook();
   }
 
@@ -186,12 +191,10 @@ export default class Connection {
         }
       }
     }
-    this._interval = setInterval(() => {
-      while (this._msgs.length) {
-        this._ws?.sendMessage(this._msgs[0]);
-        this._msgs.splice(0, 1);
-      }
-    }, 1);
+    this._firstFrame = false;
+    this._webCodecsDisabled = false;
+    globals.resetNativeVideoState();
+    await probeWebCodecsCapabilities();
     this.loadVideoDecoder();
     const uri = getDefaultUri();
     const ws = new WebTransportSocket(uri, true) as any;
@@ -389,9 +392,6 @@ export default class Connection {
   async msgLoop() {
     while (true) {
       const msg = (await this._ws?.next()) as message.Message;
-      if (msg) {
-        console.log("FFI msgLoop received message keys:", Object.keys(msg));
-      }
       if (msg?.hash) {
         this._hash = msg?.hash;
         if (this.isTerminalAdmin && (!this.osUsername || !this.osPassword)) {
@@ -407,7 +407,6 @@ export default class Connection {
         this.login();
       } else if (msg?.test_delay) {
         const test_delay = msg?.test_delay;
-        console.log(test_delay);
         if (test_delay.last_delay != null) {
           this._lastDelay = test_delay.last_delay;
         }
@@ -523,20 +522,30 @@ export default class Connection {
   }
 
   draw(frame: any) {
-    this._draw?.(frame);
-    globals.draw(frame);
+    if (this._draw) {
+      this._draw(frame);
+    } else {
+      globals.draw(frame);
+    }
   }
 
   close() {
     this._closed = true;
-    this._msgs = [];
-    clearInterval(this._interval);
+    this._pendingMouseMove = null;
+    if (this._mouseMoveRaf !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this._mouseMoveRaf);
+      this._mouseMoveRaf = null;
+    }
     if (this._qualityInterval) {
       clearInterval(this._qualityInterval);
       this._qualityInterval = undefined;
     }
     this._ws?.close();
+    this._webCodecsDecoder?.close();
+    this._webCodecsDecoder = undefined;
     this._videoDecoder?.close();
+    this._videoDecoder = undefined;
+    globals.resetNativeVideoState();
     if (typeof document !== "undefined") {
       const el = document.getElementById("remote-cursor");
       if (el) el.style.display = "none";
@@ -576,7 +585,7 @@ export default class Connection {
         fps: fpsStr,
         delay: this._lastDelay ? `${this._lastDelay}` : "0",
         target_bitrate: this._targetBitrate ? `${this._targetBitrate}` : "-",
-        codec_format: "VP9",
+        codec_format: this._activeCodecName,
         chroma: "4:2:0"
       });
       
@@ -692,6 +701,18 @@ export default class Connection {
       msg.disable_clipboard = yes;
       n += 1;
     }
+    const wcCaps = getCachedWebCodecsCapabilities();
+    if (wcCaps?.available && !this._webCodecsDisabled) {
+      msg.supported_decoding = message.SupportedDecoding.fromPartial({
+        ability_vp9: 1,
+        ability_h264: wcCaps.h264 ? 1 : 0,
+        ability_h265: wcCaps.h265 ? 1 : 0,
+        ability_av1: wcCaps.av1 ? 1 : 0,
+        ability_vp8: 0,
+        prefer: message.SupportedDecoding_PreferCodec.Auto,
+      });
+      n += 1;
+    }
     return n > 0 ? msg : undefined;
   }
 
@@ -700,51 +721,120 @@ export default class Connection {
     this._ws?.sendMessage({ misc });
   }
 
-  handleVideoFrame(vf: message.VideoFrame) {
-    if (this._videoTestSpeed[0] % 30 === 0) {
-      console.log("FFI handleVideoFrame keys:", Object.keys(vf), "has vp9s:", !!vf.vp9s, "has av1s:", !!vf.av1s);
+  private _ensureOgvDecoder() {
+    if (this._videoDecoder || this._ogvLoading) return;
+    this._ogvLoading = true;
+    loadVp9((decoder: any) => {
+      this._ogvLoading = false;
+      if (this._closed) {
+        try { decoder?.close(); } catch {}
+        return;
+      }
+      this._videoDecoder = decoder;
+    });
+  }
+
+  private _handleWebCodecsFallback(failedCodec: VideoCodecKind) {
+    if (this._webCodecsDisabled) return;
+    this._webCodecsDisabled = true;
+    this._webCodecsDecoder?.close();
+    this._webCodecsDecoder = undefined;
+    this._activeCodecName = "VP9 (WASM)";
+    this._ensureOgvDecoder();
+    if (failedCodec !== "vp9") {
+      const option = message.OptionMessage.fromPartial({
+        supported_decoding: message.SupportedDecoding.fromPartial({
+          ability_vp9: 1,
+          ability_h264: 0,
+          ability_h265: 0,
+          ability_av1: 0,
+          ability_vp8: 0,
+          prefer: message.SupportedDecoding_PreferCodec.VP9,
+        }),
+      });
+      const misc = message.Misc.fromPartial({ option });
+      this._ws?.sendMessage({ misc });
     }
+    this.refresh();
+  }
+
+  handleVideoFrame(vf: message.VideoFrame) {
     if (!this._firstFrame) {
       this.msgbox("", "", "");
       this._firstFrame = true;
     }
-    if (vf.vp9s) {
-      const dec = this._videoDecoder;
-      if (!dec) {
-        console.warn("[JS Codec] Video decoder not initialized yet, skipping frame.");
+
+    const encodedEntry: [VideoCodecKind, message.EncodedVideoFrames | undefined, string] | null =
+      vf.h264s
+        ? ["h264", vf.h264s, "H.264 (HW)"]
+        : vf.av1s
+        ? ["av1", vf.av1s, "AV1 (HW)"]
+        : vf.h265s
+        ? ["h265", vf.h265s, "H.265 (HW)"]
+        : vf.vp9s
+        ? ["vp9", vf.vp9s, "VP9 (HW)"]
+        : null;
+
+    if (!encodedEntry || !encodedEntry[1]?.frames?.length) {
+      return;
+    }
+
+    const [codecKind, encoded, hwLabel] = encodedEntry;
+    const frames = encoded.frames;
+    for (let k = 0; k < frames.length; k++) {
+      const d = frames[k].data;
+      if (d) this._bytesReceived += d.length;
+    }
+
+    // Fast path: hardware-accelerated WebCodecs VideoDecoder (H.264 / H.265 / AV1 / VP9)
+    if (
+      !this._webCodecsDisabled &&
+      this._webCodecsDecoder &&
+      this._webCodecsDecoder.isCodecSupported(codecKind)
+    ) {
+      this._activeCodecName = hwLabel;
+      let anySubmitted = false;
+      for (let k = 0; k < frames.length; k++) {
+        const f = frames[k];
+        if (!f.data || f.data.length === 0) continue;
+        const ok = this._webCodecsDecoder.decode(
+          codecKind,
+          f.data,
+          f.key,
+          typeof f.pts === "number" && f.pts > 0 ? f.pts : undefined
+        );
+        if (ok) anySubmitted = true;
+      }
+      if (anySubmitted) {
+        this.sendVideoReceived();
         return;
       }
-      vf.vp9s.frames.forEach((f) => {
-        if (f.data) {
-          this._bytesReceived += f.data.length;
-        }
-      });
-      var tm = new Date().getTime();
-      var i = 0;
-      const n = vf.vp9s?.frames.length;
-      vf.vp9s.frames.forEach((f) => {
+    }
+
+    // Fallback path: ogv.js SIMD WASM VP9 decoder
+    if (vf.vp9s) {
+      this._activeCodecName = "VP9 (WASM)";
+      const dec = this._videoDecoder;
+      if (!dec) {
+        this._ensureOgvDecoder();
+        return;
+      }
+      let i = 0;
+      const n = frames.length;
+      for (let k = 0; k < n; k++) {
+        const f = frames[k];
         dec.processFrame(f.data.slice(0).buffer, (ok: any) => {
           i++;
           if (i == n) this.sendVideoReceived();
           if (ok && dec.frameBuffer && n == i) {
             this._fpsCount += 1;
             this.draw(dec.frameBuffer);
-            const now = new Date().getTime();
-            var elapsed = now - tm;
-            this._videoTestSpeed[1] += elapsed;
-            this._videoTestSpeed[0] += 1;
-            if (this._videoTestSpeed[0] >= 30) {
-              console.log(
-                "video decoder: " +
-                  parseInt(
-                    "" + this._videoTestSpeed[1] / this._videoTestSpeed[0]
-                  )
-              );
-              this._videoTestSpeed = [0, 0];
-            }
           }
         });
-      });
+      }
+    } else {
+      // Peer sent non-VP9 frame after WebCodecs was unavailable/disabled -> negotiate downgrade to VP9
+      this._handleWebCodecsFallback(codecKind);
     }
   }
 
@@ -811,6 +901,7 @@ export default class Connection {
       }
       globals.pushEvent("permission", { [name]: p.enabled });
     } else if (misc.switch_display) {
+      globals.resetNativeVideoState();
       this.loadVideoDecoder();
       globals.pushEvent("switch_display", misc.switch_display);
     } else if (misc.close_reason) {
@@ -955,6 +1046,23 @@ export default class Connection {
     return mod;
   }
 
+  private _flushPendingMouseMove() {
+    if (this._mouseMoveRaf !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this._mouseMoveRaf);
+      this._mouseMoveRaf = null;
+    }
+    const pending = this._pendingMouseMove;
+    if (!pending) return;
+    this._pendingMouseMove = null;
+    const mouse_event = message.MouseEvent.fromPartial({
+      mask: 0,
+      x: pending.x,
+      y: pending.y,
+      modifiers: pending.modifiers,
+    });
+    this._ws?.sendMessage({ mouse_event });
+  }
+
   inputMouse(
     mask: number = 0,
     x: number = 0,
@@ -965,11 +1073,25 @@ export default class Connection {
     command: Boolean = false
   ) {
     if (this.isViewOnly() && mask !== 0) return;
+    const modifiers = this.getMod(alt, ctrl, shift, command);
+    // Coalesce high-frequency pure cursor moves (mask === 0) to one packet per animation frame (~60Hz)
+    if (mask === 0 && typeof requestAnimationFrame === "function") {
+      this._pendingMouseMove = { x, y, modifiers };
+      if (this._mouseMoveRaf === null) {
+        this._mouseMoveRaf = requestAnimationFrame(() => {
+          this._mouseMoveRaf = null;
+          this._flushPendingMouseMove();
+        });
+      }
+      return;
+    }
+    // Flush latest cursor position right before any click/button/wheel event so clicks never miss
+    this._flushPendingMouseMove();
     const mouse_event = message.MouseEvent.fromPartial({
       mask,
       x,
       y,
-      modifiers: this.getMod(alt, ctrl, shift, command),
+      modifiers,
     });
     this._ws?.sendMessage({ mouse_event });
   }
@@ -1087,12 +1209,28 @@ export default class Connection {
   }
 
   loadVideoDecoder() {
+    this._webCodecsDecoder?.close();
+    this._webCodecsDecoder = undefined;
     this._videoDecoder?.close();
-    loadVp9((decoder: any) => {
-      this._videoDecoder = decoder;
-      console.log("vp9 loaded");
-      console.log(decoder);
-    });
+    this._videoDecoder = undefined;
+    this._ogvLoading = false;
+
+    const wcCaps = getCachedWebCodecsCapabilities();
+    if (wcCaps?.available && !this._webCodecsDisabled) {
+      this._webCodecsDecoder = new WebCodecsVideoDecoder(
+        (videoFrame: any) => {
+          this._fpsCount += 1;
+          globals.drawVideoFrame(videoFrame);
+        },
+        () => this.refresh(),
+        (failedCodec: VideoCodecKind) => this._handleWebCodecsFallback(failedCodec)
+      );
+      if (!wcCaps.vp9) {
+        this._ensureOgvDecoder();
+      }
+    } else {
+      this._ensureOgvDecoder();
+    }
   }
 
   bindKeyboardHook() {

@@ -4,19 +4,29 @@ import * as rendezvous from "./rendezvous.js";
 import * as globals from "./globals";
 
 type Keys = "message" | "open" | "close" | "error";
+type MsgItem = rendezvous.RendezvousMessage | message.Message;
+type Waiter = {
+  resolve: (value: MsgItem) => void;
+  reject: (reason: any) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
 
-// 13-day W3C ECDSA P-256 certificate SHA-256 fingerprint for self-signed WebTransport
+function isDebugWs(): boolean {
+  return Boolean((globalThis as any).__JL_DEBUG_WS__);
+}
+
+// 13-day W3C ECDSA P-256 certificate SHA-256 fingerprint for opt-in self-signed WebTransport
 const DEFAULT_CERT_HASH = new Uint8Array([
   0x6a, 0x72, 0x86, 0x6a, 0x5f, 0x4b, 0xf3, 0xcc, 0x5d, 0x56, 0x69, 0xff, 0x9b, 0x1f, 0xa1, 0x16,
-  0x54, 0xdd, 0xf0, 0x0b, 0x8f, 0x9b, 0xf9, 0x08, 0xd6, 0x3b, 0xb1, 0xa5, 0x47, 0x57, 0x17, 0x9f
+  0x54, 0xdd, 0xf0, 0x0b, 0x8f, 0x9b, 0xf9, 0x08, 0xd6, 0x3b, 0xb1, 0xa5, 0x47, 0x57, 0x17, 0x9f,
 ]);
 
 export function getWebTransportUri(wsUri: string): string {
   try {
-    const url = new URL(wsUri.replace(/^wss?:/, 'http:'));
+    const url = new URL(wsUri.replace(/^wss?:/, "http:"));
     return `https://${url.hostname}:4433/v1`;
-  } catch (e) {
-    const host = wsUri.split('//')[1]?.split('/')[0]?.split(':')[0] || '192.168.201.131';
+  } catch {
+    const host = wsUri.split("//")[1]?.split("/")[0]?.split(":")[0] || "127.0.0.1";
     return `https://${host}:4433/v1`;
   }
 }
@@ -34,7 +44,8 @@ export default class WebTransportSocket {
   private _wsUri: string;
   public bytesReceived: number = 0;
   private _usingFallback: boolean = false;
-  private _buf: (rendezvous.RendezvousMessage | message.Message)[] = [];
+  private _buf: MsgItem[] = [];
+  private _waiters: Waiter[] = [];
   private _secretKey: [Uint8Array, number, number] | undefined;
 
   constructor(wsUri: string, isRendezvous: boolean = true) {
@@ -49,7 +60,7 @@ export default class WebTransportSocket {
     this._isRendezvous = isRendezvous;
     this._latency = new Date().getTime();
     this._buf = [];
-    console.log(`🔍 [JL-WT] Socket Created | Target WS: ${wsUri} | Target WT: ${this._uri} | isRendezvous: ${isRendezvous}`);
+    this._waiters = [];
   }
 
   public status(): string {
@@ -60,25 +71,34 @@ export default class WebTransportSocket {
     return this._usingFallback;
   }
 
-  async open(timeoutMs: number = 1500): Promise<WebTransportSocket> {
-    // Rendezvous signals (hbbs) go over WebSocket (21118). Relay audio/video data (hbbr) goes over HTTP/3 WebTransport (4433) with 0ms WebSocket fallback (21119).
-    if (this._isRendezvous) {
-      console.log(`ℹ️ [JL-WT] Rendezvous signal socket -> Routing via WebSocket fallback to hbbs signal server (21118)...`);
-      return this._initFallback();
+  private _rejectAllWaiters(reason: any) {
+    if (!this._waiters.length) return;
+    const waiters = this._waiters.splice(0, this._waiters.length);
+    for (const w of waiters) {
+      clearTimeout(w.timer);
+      w.reject(reason);
     }
+  }
 
-    if (typeof (globalThis as any).WebTransport === 'undefined') {
-      console.warn("⚠️ [JL-WT] Browser does not support WebTransport API. Falling back to WebSocket (0ms)...");
+  async open(timeoutMs: number = 1500): Promise<WebTransportSocket> {
+    // Rendezvous signals always use WebSocket (21118 / /ws/id).
+    // WebTransport relay is opt-in (window.__JL_ENABLE_WT__) until server HTTP/3 bidi bridge is enabled;
+    // default to 0ms WebSocket relay (21119 / /ws/relay) to avoid 1500ms connect stall.
+    const enableWt =
+      Boolean((globalThis as any).__JL_ENABLE_WT__) &&
+      typeof (globalThis as any).WebTransport !== "undefined";
+    if (this._isRendezvous || !enableWt) {
       return this._initFallback();
     }
 
     try {
-      console.log(`🚀 [JL-WT] Connecting Relay data engine to HTTP/3 endpoint: ${this._uri}`);
       const options: any = {
-        serverCertificateHashes: [{
-          algorithm: "sha-256",
-          value: DEFAULT_CERT_HASH
-        }]
+        serverCertificateHashes: [
+          {
+            algorithm: "sha-256",
+            value: DEFAULT_CERT_HASH,
+          },
+        ],
       };
 
       const WT = (globalThis as any).WebTransport;
@@ -93,19 +113,16 @@ export default class WebTransportSocket {
 
       this._latency = new Date().getTime() - this._latency;
       this._status = "open";
-      console.log(`🎉🎉🎉 [JL-WT] Relay connected successfully over HTTP/3 UDP in ${this._latency}ms!`);
 
       const bidiStream = await this._wt.createBidirectionalStream();
       this._writer = bidiStream.writable.getWriter();
       this._reader = bidiStream.readable.getReader();
 
       this._startReadLoop();
-
       this._eventHandlers.open();
       return this;
-
     } catch (err) {
-      console.warn(`⚠️ [JL-WT] QUIC WebTransport handshake failed (${err}). Triggering 0ms WebSocket fallback...`);
+      console.warn("[WT] handshake failed, falling back to WebSocket:", err);
       return this._initFallback();
     }
   }
@@ -113,11 +130,11 @@ export default class WebTransportSocket {
   private async _initFallback(): Promise<WebTransportSocket> {
     if (this._usingFallback) return this;
     this._usingFallback = true;
-    console.log(`🔄 [JL-WT] Dual-Track Fallback Activated -> Switching to WebSocket: ${this._wsUri} (isRendezvous: ${this._isRendezvous})`);
-    
-    // Clean up any failed QUIC handles
+
     if (this._wt) {
-      try { this._wt.close(); } catch (e) {}
+      try {
+        this._wt.close();
+      } catch {}
       this._wt = null;
     }
 
@@ -125,22 +142,21 @@ export default class WebTransportSocket {
     if (this._secretKey) {
       this._fallbackWs.setSecretKey(this._secretKey[0]);
     }
-    
+
     this._fallbackWs.on("open", () => {
-      console.log(`🎉 [JL-WT] Fallback WebSocket OPENED | URI: ${this._wsUri}`);
       this._status = "open";
       this._eventHandlers.open();
     });
     this._fallbackWs.on("message", (msg: any) => {
-      console.log(`📥 [JL-WT] Fallback WebSocket MESSAGE received:`, msg);
       this._eventHandlers.message(msg);
     });
     this._fallbackWs.on("close", (err: any) => {
-      console.warn(`🔒 [JL-WT] Fallback WebSocket CLOSED:`, err);
+      this._status = "";
+      this._rejectAllWaiters(err);
       this._eventHandlers.close(err);
     });
     this._fallbackWs.on("error", (err: any) => {
-      console.error(`❌ [JL-WT] Fallback WebSocket ERROR:`, err);
+      this._rejectAllWaiters(err);
       this._eventHandlers.error(err);
     });
 
@@ -150,13 +166,9 @@ export default class WebTransportSocket {
 
   private async _startReadLoop() {
     try {
-      console.log(`🔄 [JL-WT] WebTransport Read Loop started.`);
       while (this._reader) {
         const { value, done } = await this._reader.read();
-        if (done) {
-          console.log(`🔒 [JL-WT] WebTransport Stream done.`);
-          break;
-        }
+        if (done) break;
         if (value) {
           this.bytesReceived += value.length;
           this._recv_message_bytes(new Uint8Array(value));
@@ -164,7 +176,6 @@ export default class WebTransportSocket {
         }
       }
     } catch (e) {
-      console.warn("⚠️ [JL-WT] WebTransport Stream read interrupted, triggering dual-track WebSocket fallback:", e);
       if (!this._usingFallback) {
         this._initFallback();
       }
@@ -182,10 +193,18 @@ export default class WebTransportSocket {
       const parsed = this._isRendezvous
         ? this.parseRendezvous(payload)
         : this.parseMessage(payload);
-      console.log(`📥 [JL-WT] Received WebTransport packet | size: ${bytes.length} bytes | parsed:`, parsed);
-      this._buf.push(parsed);
+      if (isDebugWs()) {
+        console.log("📥 [WT] recv | size:", bytes.length, "bytes | parsed:", parsed);
+      }
+      if (this._waiters.length > 0) {
+        const waiter = this._waiters.shift()!;
+        clearTimeout(waiter.timer);
+        waiter.resolve(parsed);
+      } else {
+        this._buf.push(parsed);
+      }
     } catch (e) {
-      console.error("❌ [JL-WT] Error parsing protobuf payload:", e);
+      console.error("[WT] Error parsing protobuf payload:", e);
     }
   }
 
@@ -198,7 +217,6 @@ export default class WebTransportSocket {
   }
 
   setSecretKey(key: Uint8Array) {
-    console.log("🔑 [JL-WT] Secret Key set.");
     this._secretKey = [key, 0, 0];
     if (this._fallbackWs) {
       this._fallbackWs.setSecretKey(key);
@@ -206,7 +224,6 @@ export default class WebTransportSocket {
   }
 
   async sendMessage(json: message.DeepPartial<message.Message>) {
-    console.log(`📤 [JL-WT] sendMessage | usingFallback: ${this._usingFallback} | payload:`, json);
     if (this._usingFallback || !this._writer) {
       if (!this._usingFallback) {
         await this._initFallback();
@@ -221,15 +238,13 @@ export default class WebTransportSocket {
         data = globals.encrypt(data, k[1], k[0]);
       }
       await this._writer.write(data);
-    } catch (err) {
-      console.warn("⚠️ [JL-WT] sendMessage write failed over QUIC, switching to WebSocket fallback:", err);
+    } catch {
       await this._initFallback();
       return this._fallbackWs?.sendMessage(json);
     }
   }
 
   async sendRendezvous(data: rendezvous.DeepPartial<rendezvous.RendezvousMessage>) {
-    console.log(`📤 [JL-WT] sendRendezvous | usingFallback: ${this._usingFallback} | payload:`, data);
     if (this._usingFallback || !this._writer) {
       if (!this._usingFallback) {
         await this._initFallback();
@@ -237,48 +252,39 @@ export default class WebTransportSocket {
       return this._fallbackWs?.sendRendezvous(data);
     }
     try {
-      const payload = rendezvous.RendezvousMessage.encode(rendezvous.RendezvousMessage.fromPartial(data)).finish();
+      const payload = rendezvous.RendezvousMessage.encode(
+        rendezvous.RendezvousMessage.fromPartial(data)
+      ).finish();
       await this._writer.write(payload);
-    } catch (err) {
-      console.warn("⚠️ [JL-WT] sendRendezvous write failed over QUIC, switching to WebSocket fallback:", err);
+    } catch {
       await this._initFallback();
       return this._fallbackWs?.sendRendezvous(data);
     }
   }
 
-  async next(timeout = 12000): Promise<rendezvous.RendezvousMessage | message.Message> {
+  next(timeout = 12000): Promise<MsgItem> {
     if (this._usingFallback && this._fallbackWs) {
       return this._fallbackWs.next(timeout);
     }
-
-    const func = (
-      resolve: (value: rendezvous.RendezvousMessage | message.Message) => void,
-      reject: (reason: any) => void,
-      tm0: number
-    ) => {
-      if (this._buf.length) {
-        const item = this._buf.shift()!;
-        console.log(`📥 [JL-WT] next() dequeued message:`, item);
-        resolve(item);
-      } else {
-        if (this._usingFallback && this._fallbackWs) {
-          this._fallbackWs.next(timeout).then(resolve).catch(reject);
-          return;
-        }
-        if (this._status !== "open") {
-          reject(this._status || "Connection closed");
-          return;
-        }
-        if (new Date().getTime() > tm0 + timeout) {
-          reject("Timeout");
-        } else {
-          setTimeout(() => func(resolve, reject, tm0), 1);
-        }
-      }
-    };
-
+    if (this._buf.length) {
+      return Promise.resolve(this._buf.shift()!);
+    }
+    if (this._status !== "open") {
+      return Promise.reject(this._status || "Connection closed");
+    }
     return new Promise((resolve, reject) => {
-      func(resolve, reject, new Date().getTime());
+      const waiter: Waiter = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          const idx = this._waiters.indexOf(waiter);
+          if (idx >= 0) {
+            this._waiters.splice(idx, 1);
+          }
+          reject("Timeout");
+        }, timeout),
+      };
+      this._waiters.push(waiter);
     });
   }
 
@@ -304,8 +310,8 @@ export default class WebTransportSocket {
   }
 
   close() {
-    console.log(`🔒 [JL-WT] WebTransportSocket close() called.`);
     this._status = "";
+    this._rejectAllWaiters("Connection closed");
     if (this._fallbackWs) {
       this._fallbackWs.close();
       return;
@@ -313,7 +319,7 @@ export default class WebTransportSocket {
     if (this._wt) {
       try {
         this._wt.close();
-      } catch (e) {}
+      } catch {}
       this._wt = null;
     }
   }

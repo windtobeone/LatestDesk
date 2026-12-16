@@ -3,11 +3,22 @@ import * as rendezvous from "./rendezvous.js";
 import * as globals from "./globals";
 
 type Keys = "message" | "open" | "close" | "error";
+type MsgItem = rendezvous.RendezvousMessage | message.Message;
+type Waiter = {
+  resolve: (value: MsgItem) => void;
+  reject: (reason: any) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+function isDebugWs(): boolean {
+  return Boolean((globalThis as any).__JL_DEBUG_WS__);
+}
 
 export default class Websock {
   _websocket: WebSocket;
   _eventHandlers: { [key in Keys]: Function };
-  _buf: (rendezvous.RendezvousMessage | message.Message)[];
+  _buf: MsgItem[];
+  _waiters: Waiter[];
   _status: any;
   _latency: number;
   _secretKey: [Uint8Array, number, number] | undefined;
@@ -26,7 +37,7 @@ export default class Websock {
     this._uri = uri;
     this._status = "";
     this._buf = [];
-    console.log("🔍 [JL-WT:WS] FFI WebSock connecting to:", uri, "| isRendezvous:", isRendezvous);
+    this._waiters = [];
     this._websocket = new WebSocket(uri);
     this._websocket.onmessage = this._recv_message.bind(this);
     this._websocket.binaryType = "arraybuffer";
@@ -42,21 +53,29 @@ export default class Websock {
     this._secretKey = [key, 0, 0];
   }
 
+  private _rejectAllWaiters(reason: any) {
+    if (!this._waiters.length) return;
+    const waiters = this._waiters.splice(0, this._waiters.length);
+    for (const w of waiters) {
+      clearTimeout(w.timer);
+      w.reject(reason);
+    }
+  }
+
   private _safeSend(sendFn: () => void) {
     if (this._websocket && this._websocket.readyState === WebSocket.OPEN) {
       sendFn();
     } else {
-      console.warn("⚠️ [JL-WT:WS] WebSocket not OPEN yet (state:", this._websocket?.readyState, "). Queueing send until OPEN...");
       this._pendingSends.push(sendFn);
     }
   }
 
   private _flushPendingSends() {
     if (this._pendingSends.length > 0) {
-      console.log("🚀 [JL-WT:WS] Flushing", this._pendingSends.length, "pending queued sends...");
-      const pending = [...this._pendingSends];
-      this._pendingSends = [];
-      pending.forEach(fn => fn());
+      const pending = this._pendingSends.splice(0, this._pendingSends.length);
+      for (const fn of pending) {
+        fn();
+      }
     }
   }
 
@@ -65,12 +84,14 @@ export default class Websock {
       let data = message.Message.encode(
         message.Message.fromPartial(json)
       ).finish();
-      let k = this._secretKey;
+      const k = this._secretKey;
       if (k) {
         k[1] += 1;
         data = globals.encrypt(data, k[1], k[0]);
       }
-      console.log("📤 [JL-WT:WS] sendMessage | size:", data.length, "bytes | payload:", json);
+      if (isDebugWs()) {
+        console.log("📤 [WS] sendMessage | size:", data.length, "bytes | payload:", json);
+      }
       this._websocket.send(data);
     });
   }
@@ -80,7 +101,9 @@ export default class Websock {
       const payload = rendezvous.RendezvousMessage.encode(
         rendezvous.RendezvousMessage.fromPartial(data)
       ).finish();
-      console.log("📤 [JL-WT:WS] sendRendezvous | size:", payload.length, "bytes | payload:", data);
+      if (isDebugWs()) {
+        console.log("📤 [WS] sendRendezvous | size:", payload.length, "bytes | payload:", data);
+      }
       this._websocket.send(payload);
     });
   }
@@ -104,83 +127,95 @@ export default class Websock {
 
   async open(timeout: number = 12000): Promise<Websock> {
     return new Promise((resolve, reject) => {
-      setTimeout(() => {
-        if (this._status != "open") {
+      let settled = false;
+      const openTimer = setTimeout(() => {
+        if (!settled && this._status != "open") {
+          settled = true;
           reject(this._status || "Timeout");
         }
       }, timeout);
       this._websocket.onopen = () => {
+        clearTimeout(openTimer);
         this._latency = new Date().getTime() - this._latency;
         this._status = "open";
-        console.log("🎉 [JL-WT:WS] WebSock connected in", this._latency, "ms to:", this._uri);
         if (this._websocket?.protocol) {
-          console.info(
-            "Server choose sub-protocol: " + this._websocket.protocol
-          );
+          console.info("Server chose sub-protocol: " + this._websocket.protocol);
         }
-
         this._flushPendingSends();
         this._eventHandlers.open();
-        resolve(this);
+        if (!settled) {
+          settled = true;
+          resolve(this);
+        }
       };
       this._websocket.onclose = (e) => {
+        clearTimeout(openTimer);
         this._status = e;
-        console.error("❌ [JL-WT:WS] WebSock.onclose:", e);
         this._eventHandlers.close(e);
-        reject("Reset by the peer");
+        this._rejectAllWaiters(e);
+        if (!settled) {
+          settled = true;
+          reject("Reset by the peer");
+        }
       };
       this._websocket.onerror = (e: any) => {
         if (!this._status) {
-          reject("Failed to connect to " + (this._isRendezvous ? "rendezvous" : "relay") + " server");
+          clearTimeout(openTimer);
+          if (!settled) {
+            settled = true;
+            reject(
+              "Failed to connect to " +
+                (this._isRendezvous ? "rendezvous" : "relay") +
+                " server"
+            );
+          }
           return;
         }
         this._status = e;
-        console.error("❌ [JL-WT:WS] WebSock.onerror:", e);
+        console.error("❌ [WS] error:", e);
         this._eventHandlers.error(e);
+        this._rejectAllWaiters(e);
       };
     });
   }
 
-  async next(
-    timeout = 12000
-  ): Promise<rendezvous.RendezvousMessage | message.Message> {
-    const func = (
-      resolve: (value: rendezvous.RendezvousMessage | message.Message) => void,
-      reject: (reason: any) => void,
-      tm0: number
-    ) => {
-      if (this._buf.length) {
-        const item = this._buf.shift()!;
-        console.log("📥 [JL-WT:WS] next() dequeued message:", item);
-        resolve(item);
-      } else {
-        if (this._status != "open") {
-          reject(this._status);
-          return;
-        }
-        if (new Date().getTime() > tm0 + timeout) {
-          reject("Timeout");
-        } else {
-          setTimeout(() => func(resolve, reject, tm0), 1);
-        }
+  next(timeout = 12000): Promise<MsgItem> {
+    if (this._buf.length) {
+      const item = this._buf.shift()!;
+      if (isDebugWs()) {
+        console.log("📥 [WS] next() dequeued:", item);
       }
-    };
+      return Promise.resolve(item);
+    }
+    if (this._status != "open") {
+      return Promise.reject(this._status || "Connection closed");
+    }
     return new Promise((resolve, reject) => {
-      func(resolve, reject, new Date().getTime());
+      const waiter: Waiter = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          const idx = this._waiters.indexOf(waiter);
+          if (idx >= 0) {
+            this._waiters.splice(idx, 1);
+          }
+          reject("Timeout");
+        }, timeout),
+      };
+      this._waiters.push(waiter);
     });
   }
 
   close() {
     this._status = "";
+    this._rejectAllWaiters("Connection closed");
     if (this._websocket) {
       if (
         this._websocket.readyState === WebSocket.OPEN ||
         this._websocket.readyState === WebSocket.CONNECTING
       ) {
-        console.info("🔒 [JL-WT:WS] Closing WebSocket connection");
         this._websocket.close();
       }
-
       this._websocket.onmessage = () => {};
     }
   }
@@ -197,8 +232,16 @@ export default class Websock {
       const parsed = this._isRendezvous
         ? this.parseRendezvous(bytes)
         : this.parseMessage(bytes);
-      console.log("📥 [JL-WT:WS] Received packet | size:", e.data.byteLength, "bytes | parsed:", parsed);
-      this._buf.push(parsed);
+      if (isDebugWs()) {
+        console.log("📥 [WS] recv | size:", e.data.byteLength, "bytes | parsed:", parsed);
+      }
+      if (this._waiters.length > 0) {
+        const waiter = this._waiters.shift()!;
+        clearTimeout(waiter.timer);
+        waiter.resolve(parsed);
+      } else {
+        this._buf.push(parsed);
+      }
       this._eventHandlers.message(parsed);
     }
   }

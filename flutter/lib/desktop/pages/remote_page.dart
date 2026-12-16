@@ -25,6 +25,8 @@ import '../widgets/tabbar_widget.dart';
 
 import 'package:flutter_hbb/native/custom_cursor.dart'
     if (dart.library.html) 'package:flutter_hbb/web/custom_cursor.dart';
+import 'package:flutter_hbb/native/native_video_canvas.dart'
+    if (dart.library.html) 'package:flutter_hbb/web/native_video_canvas.dart';
 
 final SimpleWrapper<bool> _firstEnterImage = SimpleWrapper(false);
 
@@ -875,6 +877,19 @@ class _ImagePaintState extends State<ImagePaint> {
 
   Widget _buildScrollbarNonTextureRender(
       ImageModel m, Size imageSize, double s) {
+    if (isWeb) {
+      return SizedBox(
+        width: imageSize.width,
+        height: imageSize.height,
+        child: Stack(
+          clipBehavior: Clip.hardEdge,
+          children: const [
+            Positioned.fill(child: WebNativeVideoCanvas()),
+            Positioned.fill(child: ColoredBox(color: Colors.transparent)),
+          ],
+        ),
+      );
+    }
     return CustomPaint(
       size: imageSize,
       painter: ImagePainter(image: m.image, x: 0, y: 0, scale: s),
@@ -889,6 +904,32 @@ class _ImagePaintState extends State<ImagePaint> {
       if (displays.isNotEmpty) {
         sizeScale = s / displays[0].scale;
       }
+    }
+    if (isWeb) {
+      final displayW = c.getDisplayWidth() * sizeScale;
+      final displayH = c.getDisplayHeight() * sizeScale;
+      final left = c.x.isNaN ? 0.0 : c.x;
+      final top = c.y.isNaN ? 0.0 : c.y;
+      return SizedBox(
+        width: c.size.width,
+        height: c.size.height,
+        child: Stack(
+          clipBehavior: Clip.hardEdge,
+          children: [
+            if (displayW > 0 && displayH > 0)
+              Positioned(
+                left: left,
+                top: top,
+                width: displayW,
+                height: displayH,
+                child: const WebNativeVideoCanvas(),
+              ),
+            const Positioned.fill(
+              child: ColoredBox(color: Colors.transparent),
+            ),
+          ],
+        ),
+      );
     }
     return CustomPaint(
       size: Size(c.size.width, c.size.height),
