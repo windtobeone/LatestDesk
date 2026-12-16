@@ -1,5 +1,5 @@
-import Websock from "./websock";
 import WebTransportSocket from "./webtransport";
+import WebRtcSocket, { isWebRtcSupported } from "./webrtc";
 import * as message from "./message.js";
 import * as rendezvous from "./rendezvous.js";
 import { loadVp9 } from "./codec";
@@ -36,7 +36,10 @@ if (typeof window !== "undefined") {
 }
 
 export default class Connection {
-  _ws: Websock | undefined;
+  _ws: any;
+  _rzWs: any;
+  _pendingWebRtc: WebRtcSocket | undefined;
+  _iceResendTimers: ReturnType<typeof setTimeout>[] = [];
   _id: string;
   _hash: message.Hash | undefined;
   _msgbox: MsgboxCallback;
@@ -197,20 +200,60 @@ export default class Connection {
     await probeWebCodecsCapabilities();
     this.loadVideoDecoder();
     const uri = getDefaultUri();
-    const ws = new WebTransportSocket(uri, true) as any;
-    this._ws = ws;
+    const rzWs = new WebTransportSocket(uri, true) as any;
+    this._rzWs = rzWs;
+    this._ws = rzWs;
     this._id = id;
-    console.log(
-      `🚀 [JL-WT:FLOW] Step 1/6: Initiating connection to Rendezvous Server: ${uri} for target ID: ${id}`
-    );
+
+    // Prepare WebRTC DataChannel offer in parallel if supported by browser
+    let webrtcSock: WebRtcSocket | undefined;
+    let webrtcOffer = "";
+    let webrtcSessionKey = "";
+    if (isWebRtcSupported()) {
+      try {
+        const candidateSock = new WebRtcSocket();
+        const offered = await candidateSock.prepareOffer();
+        webrtcSock = candidateSock;
+        this._pendingWebRtc = candidateSock;
+        webrtcOffer = offered.offerEndpoint;
+        webrtcSessionKey = offered.sessionKey;
+      } catch (offerErr) {
+        console.warn("[WebRTC] Failed to prepare offer, using WebSocket relay:", offerErr);
+      }
+    }
+
+    const cleanupSignaling = (closeWebRtc: boolean) => {
+      if (this._iceResendTimers.length) {
+        for (const t of this._iceResendTimers) clearTimeout(t);
+        this._iceResendTimers = [];
+      }
+      if (this._rzWs) {
+        try {
+          this._rzWs.off("message");
+          this._rzWs.close();
+        } catch {}
+        this._rzWs = undefined;
+      }
+      if (closeWebRtc && webrtcSock) {
+        try {
+          webrtcSock.close();
+        } catch {}
+        if (this._pendingWebRtc === webrtcSock) {
+          this._pendingWebRtc = undefined;
+        }
+        webrtcSock = undefined;
+      }
+    };
+
     try {
-      await ws.open();
-      console.log(`✅ [JL-WT:FLOW] Step 2/6: Rendezvous Socket OPENED! Preparing PunchHoleRequest...`);
+      await rzWs.open();
     } catch (openErr) {
-      console.error(`❌ [JL-WT:FLOW] Step 1/6 FAILED: Could not open Rendezvous Socket to ${uri}:`, openErr);
+      console.error("[Signaling] Failed to open rendezvous socket:", openErr);
+      cleanupSignaling(true);
       this.msgbox("error", "Error", "Failed to connect to rendezvous server");
       return;
     }
+
     const conn_type = this.connType;
     const nat_type = rendezvous.NatType.SYMMETRIC;
     const effectiveKey = getEffectiveOption("key") || undefined;
@@ -220,27 +263,67 @@ export default class Connection {
       conn_type,
       nat_type,
       token: localStorage.getItem("access_token") || undefined,
+      webrtc_sdp_offer: webrtcOffer || undefined,
     });
-    console.log(`📤 [JL-WT:FLOW] Step 2/6 Sending PunchHoleRequest:`, punch_hole_request);
-    ws.sendRendezvous({ punch_hole_request });
-    
-    console.log(`⏳ [JL-WT:FLOW] Step 3/6: Waiting for RendezvousMessage next() response from hbbs...`);
-    let msg: rendezvous.RendezvousMessage;
+    rzWs.sendRendezvous({ punch_hole_request });
+
+    // Start forwarding local WebRTC ICE candidates ONLY after PunchHoleRequest registers the route on hbbs
+    if (webrtcSock && webrtcSessionKey) {
+      const targetId = id;
+      const sk = webrtcSessionKey;
+      webrtcSock.setLocalCandidateHandler((candidateJson: string) => {
+        if (this._closed || !this._rzWs || this._rzWs.status() !== "open") return;
+        const ice_candidate = rendezvous.IceCandidate.fromPartial({
+          id: targetId,
+          session_key: sk,
+          candidate: candidateJson,
+        });
+        this._rzWs.sendRendezvous({ ice_candidate });
+        // Resend once after 300ms to guard against UDP loss on the hbbs -> peer hop (matches LatestDesk)
+        const timer = setTimeout(() => {
+          if (!this._closed && this._rzWs && this._rzWs.status() === "open") {
+            this._rzWs.sendRendezvous({ ice_candidate });
+          }
+        }, 300);
+        this._iceResendTimers.push(timer);
+      });
+    }
+
+    // Wait for PunchHoleResponse or RelayResponse while buffering any early trickle IceCandidate messages
+    let msg: rendezvous.RendezvousMessage | undefined;
     try {
-      msg = (await ws.next()) as rendezvous.RendezvousMessage;
-      console.log(`📥 [JL-WT:FLOW] Step 3/6 RECEIVED RendezvousMessage:`, msg);
+      const deadline = Date.now() + 12000;
+      while (true) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new Error("Timeout");
+        }
+        const nextMsg = (await rzWs.next(remaining)) as rendezvous.RendezvousMessage;
+        if (nextMsg.ice_candidate) {
+          if (
+            webrtcSock &&
+            webrtcSessionKey &&
+            nextMsg.ice_candidate.session_key === webrtcSessionKey &&
+            nextMsg.ice_candidate.candidate
+          ) {
+            webrtcSock.addRemoteCandidate(nextMsg.ice_candidate.candidate);
+          }
+          continue;
+        }
+        msg = nextMsg;
+        break;
+      }
     } catch (nextErr) {
-      console.error(`❌ [JL-WT:FLOW] Step 3/6 FAILED: Timeout or disconnect while waiting for RendezvousMessage:`, nextErr);
+      console.error("[Signaling] Failed waiting for RendezvousMessage:", nextErr);
+      cleanupSignaling(true);
       this.msgbox("error", "Error", "No response from rendezvous server");
-      ws.close();
       return;
     }
-    ws.close();
 
-    const phr = msg.punch_hole_response;
-    const rr = msg.relay_response;
+    const phr = msg?.punch_hole_response;
+    const rr = msg?.relay_response;
     if (phr) {
-      console.warn(`⚠️ [JL-WT:FLOW] Got PunchHoleResponse:`, phr);
+      cleanupSignaling(true);
       if (phr?.other_failure) {
         this.msgbox("error", "Error", phr?.other_failure);
         return;
@@ -262,14 +345,66 @@ export default class Connection {
         }
       }
     } else if (rr) {
-      console.log(`🎉 [JL-WT:FLOW] Step 3/6 SUCCESS! Got RelayResponse:`, rr);
       if (!rr.version) {
+        cleanupSignaling(true);
         this.msgbox("error", "Error", "Remote version is low, not support web");
         return;
       }
+      if (rr.refuse_reason) {
+        cleanupSignaling(true);
+        this.msgbox("error", "Error", rr.refuse_reason);
+        return;
+      }
+
+      // Dual-track P2: Try WebRTC DataChannel first when peer returned webrtc_sdp_answer;
+      // automatically fall back to hbbr WebSocket relay on timeout, failure, or DTLS mismatch.
+      if (webrtcSock && rr.webrtc_sdp_answer) {
+        const activeWebRtc = webrtcSock;
+        rzWs.on("message", (m: rendezvous.RendezvousMessage) => {
+          if (
+            m?.ice_candidate &&
+            m.ice_candidate.session_key === webrtcSessionKey &&
+            m.ice_candidate.candidate
+          ) {
+            activeWebRtc.addRemoteCandidate(m.ice_candidate.candidate);
+          }
+        });
+        try {
+          await activeWebRtc.applyAnswerAndWaitOpen(rr.webrtc_sdp_answer, 2800);
+          cleanupSignaling(false);
+          this._pendingWebRtc = undefined;
+          this._ws = activeWebRtc;
+          const secure = await this.secure(rr.pk, activeWebRtc.remoteDtlsFingerprint);
+          if (!secure) {
+            throw new Error("WebRTC DTLS identity verification failed (fail-closed)");
+          }
+          const direct = await activeWebRtc.isDirectConnection();
+          console.info(
+            `[WebRTC] Connected (secure=true, direct=${direct}, latency=${activeWebRtc.latency()}ms)`
+          );
+          globals.pushEvent("connection_ready", {
+            secure: true,
+            direct,
+            stream_type: direct ? "WebRTC (Direct)" : "WebRTC (Relay)",
+          });
+          await this.msgLoop();
+          return;
+        } catch (webrtcErr) {
+          console.warn(
+            "[WebRTC] Direct path did not complete, falling back to WebSocket relay:",
+            webrtcErr
+          );
+          cleanupSignaling(true);
+          if (this._closed) return;
+        }
+      } else {
+        cleanupSignaling(true);
+      }
+
       await this.connectRelay(rr);
     } else {
-      console.error(`❌ [JL-WT:FLOW] Step 3/6 UNKNOWN: RendezvousMessage contained neither phr nor rr:`, msg);
+      cleanupSignaling(true);
+      console.error("[Signaling] Unexpected RendezvousMessage without phr or rr:", msg);
     }
   }
 
@@ -282,13 +417,11 @@ export default class Connection {
       uri = getDefaultUri(true);
     }
     const uuid = rr.uuid;
-    console.log(`🚀 [JL-WT:FLOW] Step 4/6: Connecting to Relay server: ${uri}`);
     const ws = new WebTransportSocket(uri, false) as any;
     try {
       await ws.open();
-      console.log(`✅ [JL-WT:FLOW] Step 4/6 Relay Socket OPENED!`);
     } catch (relayOpenErr) {
-      console.error(`❌ [JL-WT:FLOW] Step 4/6 FAILED: Relay open failed:`, relayOpenErr);
+      console.error("[Relay] Failed to open relay socket:", relayOpenErr);
       this.msgbox("error", "Error", "Failed to connect to relay server");
       return;
     }
@@ -298,17 +431,22 @@ export default class Connection {
       uuid,
       conn_type: this.connType,
     });
-    console.log(`📤 [JL-WT:FLOW] Step 5/6: Sending RequestRelay:`, request_relay);
     ws.sendRendezvous({ request_relay });
 
-    console.log(`🔑 [JL-WT:FLOW] Step 6/6: Starting Sodium encryption handshake (secure) and msgLoop()...`);
     const secure = (await this.secure(pk)) || false;
-    console.log(`🎉 [JL-WT:FLOW] Step 6/6 Encryption secure state: ${secure}. Triggering connection_ready event...`);
-    globals.pushEvent("connection_ready", { secure, direct: false });
+    globals.pushEvent("connection_ready", {
+      secure,
+      direct: false,
+      stream_type: "WebSocket (Relay)",
+    });
     await this.msgLoop();
   }
 
-  async secure(pk: Uint8Array | undefined) {
+  async secure(
+    pk: Uint8Array | undefined,
+    expectedRemoteDtlsFingerprint?: string
+  ): Promise<boolean | undefined> {
+    const requireDtlsBinding = Boolean(expectedRemoteDtlsFingerprint);
     if (pk) {
       const serverKey = getEffectiveOption("key");
       try {
@@ -321,6 +459,8 @@ export default class Connection {
           const idpk = message.IdPk.decode(pk);
           if (idpk.id == this._id) {
             pk = idpk.pk;
+          } else {
+            pk = undefined;
           }
         }
         if (pk?.length != 32) {
@@ -336,6 +476,10 @@ export default class Connection {
         );
     }
     if (!pk) {
+      if (requireDtlsBinding) {
+        console.error("WebRTC handshake failed: missing verified peer pk");
+        return false;
+      }
       // send an empty message out in case server is setting up secure and waiting for first message
       const public_key = message.PublicKey.fromPartial({});
       this._ws?.sendMessage({ public_key });
@@ -345,6 +489,7 @@ export default class Connection {
     let signedId: any = msg?.signed_id;
     if (!signedId) {
       console.error("Handshake failed: invalid message type");
+      if (requireDtlsBinding) return false;
       const public_key = message.PublicKey.fromPartial({});
       this._ws?.sendMessage({ public_key });
       return;
@@ -353,6 +498,7 @@ export default class Connection {
       signedId = await globals.verify(signedId.id, Uint8Array.from(pk!));
     } catch (e) {
       console.error(e);
+      if (requireDtlsBinding) return false;
       // fall back to non-secure connection in case pk mismatch
       console.error("pk mismatch, fall back to non-secure");
       const public_key = message.PublicKey.fromPartial({});
@@ -364,6 +510,7 @@ export default class Connection {
     const theirPk = idpk.pk;
     if (id != this._id!) {
       console.error("Handshake failed: sign failure");
+      if (requireDtlsBinding) return false;
       const public_key = message.PublicKey.fromPartial({});
       this._ws?.sendMessage({ public_key });
       return;
@@ -372,9 +519,20 @@ export default class Connection {
       console.error(
         "Handshake failed: invalid public box key length from peer"
       );
+      if (requireDtlsBinding) return false;
       const public_key = message.PublicKey.fromPartial({});
       this._ws?.sendMessage({ public_key });
       return;
+    }
+    if (requireDtlsBinding) {
+      const signedFp = (idpk.dtls_fingerprint || "").trim().toLowerCase();
+      const actualFp = (expectedRemoteDtlsFingerprint || "").trim().toLowerCase();
+      if (!signedFp || signedFp !== actualFp) {
+        console.error(
+          `WebRTC handshake failed: DTLS fingerprint mismatch (signed=${signedFp || "<empty>"}, actual=${actualFp})`
+        );
+        return false;
+      }
     }
     const [mySk, asymmetric_value] = globals.genBoxKeyPair();
     const secret_key = globals.genSecretKey();
@@ -385,7 +543,6 @@ export default class Connection {
     });
     this._ws?.sendMessage({ public_key });
     this._ws?.setSecretKey(secret_key);
-    console.log("secured");
     return true;
   }
 
@@ -536,9 +693,26 @@ export default class Connection {
       cancelAnimationFrame(this._mouseMoveRaf);
       this._mouseMoveRaf = null;
     }
+    if (this._iceResendTimers.length) {
+      for (const t of this._iceResendTimers) clearTimeout(t);
+      this._iceResendTimers = [];
+    }
     if (this._qualityInterval) {
       clearInterval(this._qualityInterval);
       this._qualityInterval = undefined;
+    }
+    if (this._rzWs) {
+      try {
+        this._rzWs.off("message");
+        this._rzWs.close();
+      } catch {}
+      this._rzWs = undefined;
+    }
+    if (this._pendingWebRtc) {
+      try {
+        this._pendingWebRtc.close();
+      } catch {}
+      this._pendingWebRtc = undefined;
     }
     this._ws?.close();
     this._webCodecsDecoder?.close();
