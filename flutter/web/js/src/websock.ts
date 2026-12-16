@@ -26,7 +26,7 @@ export default class Websock {
     this._uri = uri;
     this._status = "";
     this._buf = [];
-    console.log("🔍 [RUSTDESK-WT:WS] FFI WebSock connecting to:", uri, "| isRendezvous:", isRendezvous);
+    console.log("🔍 [JL-WT:WS] FFI WebSock connecting to:", uri, "| isRendezvous:", isRendezvous);
     this._websocket = new WebSocket(uri);
     this._websocket.onmessage = this._recv_message.bind(this);
     this._websocket.binaryType = "arraybuffer";
@@ -46,14 +46,14 @@ export default class Websock {
     if (this._websocket && this._websocket.readyState === WebSocket.OPEN) {
       sendFn();
     } else {
-      console.warn("⚠️ [RUSTDESK-WT:WS] WebSocket not OPEN yet (state:", this._websocket?.readyState, "). Queueing send until OPEN...");
+      console.warn("⚠️ [JL-WT:WS] WebSocket not OPEN yet (state:", this._websocket?.readyState, "). Queueing send until OPEN...");
       this._pendingSends.push(sendFn);
     }
   }
 
   private _flushPendingSends() {
     if (this._pendingSends.length > 0) {
-      console.log("🚀 [RUSTDESK-WT:WS] Flushing", this._pendingSends.length, "pending queued sends...");
+      console.log("🚀 [JL-WT:WS] Flushing", this._pendingSends.length, "pending queued sends...");
       const pending = [...this._pendingSends];
       this._pendingSends = [];
       pending.forEach(fn => fn());
@@ -70,7 +70,7 @@ export default class Websock {
         k[1] += 1;
         data = globals.encrypt(data, k[1], k[0]);
       }
-      console.log("📤 [RUSTDESK-WT:WS] sendMessage | size:", data.length, "bytes | payload:", json);
+      console.log("📤 [JL-WT:WS] sendMessage | size:", data.length, "bytes | payload:", json);
       this._websocket.send(data);
     });
   }
@@ -80,7 +80,7 @@ export default class Websock {
       const payload = rendezvous.RendezvousMessage.encode(
         rendezvous.RendezvousMessage.fromPartial(data)
       ).finish();
-      console.log("📤 [RUSTDESK-WT:WS] sendRendezvous | size:", payload.length, "bytes | payload:", data);
+      console.log("📤 [JL-WT:WS] sendRendezvous | size:", payload.length, "bytes | payload:", data);
       this._websocket.send(payload);
     });
   }
@@ -112,7 +112,7 @@ export default class Websock {
       this._websocket.onopen = () => {
         this._latency = new Date().getTime() - this._latency;
         this._status = "open";
-        console.log("🎉 [RUSTDESK-WT:WS] WebSock connected in", this._latency, "ms to:", this._uri);
+        console.log("🎉 [JL-WT:WS] WebSock connected in", this._latency, "ms to:", this._uri);
         if (this._websocket?.protocol) {
           console.info(
             "Server choose sub-protocol: " + this._websocket.protocol
@@ -125,7 +125,7 @@ export default class Websock {
       };
       this._websocket.onclose = (e) => {
         this._status = e;
-        console.error("❌ [RUSTDESK-WT:WS] WebSock.onclose:", e);
+        console.error("❌ [JL-WT:WS] WebSock.onclose:", e);
         this._eventHandlers.close(e);
         reject("Reset by the peer");
       };
@@ -135,7 +135,7 @@ export default class Websock {
           return;
         }
         this._status = e;
-        console.error("❌ [RUSTDESK-WT:WS] WebSock.onerror:", e);
+        console.error("❌ [JL-WT:WS] WebSock.onerror:", e);
         this._eventHandlers.error(e);
       };
     });
@@ -151,7 +151,7 @@ export default class Websock {
     ) => {
       if (this._buf.length) {
         const item = this._buf.shift()!;
-        console.log("📥 [RUSTDESK-WT:WS] next() dequeued message:", item);
+        console.log("📥 [JL-WT:WS] next() dequeued message:", item);
         resolve(item);
       } else {
         if (this._status != "open") {
@@ -177,7 +177,7 @@ export default class Websock {
         this._websocket.readyState === WebSocket.OPEN ||
         this._websocket.readyState === WebSocket.CONNECTING
       ) {
-        console.info("🔒 [RUSTDESK-WT:WS] Closing WebSocket connection");
+        console.info("🔒 [JL-WT:WS] Closing WebSocket connection");
         this._websocket.close();
       }
 
@@ -197,7 +197,7 @@ export default class Websock {
       const parsed = this._isRendezvous
         ? this.parseRendezvous(bytes)
         : this.parseMessage(bytes);
-      console.log("📥 [RUSTDESK-WT:WS] Received packet | size:", e.data.byteLength, "bytes | parsed:", parsed);
+      console.log("📥 [JL-WT:WS] Received packet | size:", e.data.byteLength, "bytes | parsed:", parsed);
       this._buf.push(parsed);
       this._eventHandlers.message(parsed);
     }

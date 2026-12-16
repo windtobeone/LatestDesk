@@ -6,15 +6,7 @@ import { loadVp9 } from "./codec";
 import * as sha256 from "fast-sha256";
 import * as globals from "./globals";
 import { decompress, mapKey, sleep } from "./common";
-
-const PORT = 21116;
-const HOSTS = [
-  "rs-sg.rustdesk.com",
-  "rs-cn.rustdesk.com",
-  "rs-us.rustdesk.com",
-];
-let HOST = localStorage.getItem("rendezvous-server") || HOSTS[0];
-const SCHEMA = "ws://";
+import { getDefaultRendezvousHost, getEffectiveOption, resolveWsUrl } from "./custom_config";
 
 type MsgboxCallback = (type: string, title: string, text: string) => void;
 type DrawCallback = (data: Uint8Array) => void;
@@ -206,35 +198,36 @@ export default class Connection {
     this._ws = ws;
     this._id = id;
     console.log(
-      `🚀 [RUSTDESK-WT:FLOW] Step 1/6: Initiating connection to Rendezvous Server: ${uri} for target ID: ${id}`
+      `🚀 [JL-WT:FLOW] Step 1/6: Initiating connection to Rendezvous Server: ${uri} for target ID: ${id}`
     );
     try {
       await ws.open();
-      console.log(`✅ [RUSTDESK-WT:FLOW] Step 2/6: Rendezvous Socket OPENED! Preparing PunchHoleRequest...`);
+      console.log(`✅ [JL-WT:FLOW] Step 2/6: Rendezvous Socket OPENED! Preparing PunchHoleRequest...`);
     } catch (openErr) {
-      console.error(`❌ [RUSTDESK-WT:FLOW] Step 1/6 FAILED: Could not open Rendezvous Socket to ${uri}:`, openErr);
+      console.error(`❌ [JL-WT:FLOW] Step 1/6 FAILED: Could not open Rendezvous Socket to ${uri}:`, openErr);
       this.msgbox("error", "Error", "Failed to connect to rendezvous server");
       return;
     }
     const conn_type = this.connType;
     const nat_type = rendezvous.NatType.SYMMETRIC;
+    const effectiveKey = getEffectiveOption("key") || undefined;
     const punch_hole_request = rendezvous.PunchHoleRequest.fromPartial({
       id,
-      licence_key: localStorage.getItem("key") || undefined,
+      licence_key: effectiveKey,
       conn_type,
       nat_type,
       token: localStorage.getItem("access_token") || undefined,
     });
-    console.log(`📤 [RUSTDESK-WT:FLOW] Step 2/6 Sending PunchHoleRequest:`, punch_hole_request);
+    console.log(`📤 [JL-WT:FLOW] Step 2/6 Sending PunchHoleRequest:`, punch_hole_request);
     ws.sendRendezvous({ punch_hole_request });
     
-    console.log(`⏳ [RUSTDESK-WT:FLOW] Step 3/6: Waiting for RendezvousMessage next() response from hbbs...`);
+    console.log(`⏳ [JL-WT:FLOW] Step 3/6: Waiting for RendezvousMessage next() response from hbbs...`);
     let msg: rendezvous.RendezvousMessage;
     try {
       msg = (await ws.next()) as rendezvous.RendezvousMessage;
-      console.log(`📥 [RUSTDESK-WT:FLOW] Step 3/6 RECEIVED RendezvousMessage:`, msg);
+      console.log(`📥 [JL-WT:FLOW] Step 3/6 RECEIVED RendezvousMessage:`, msg);
     } catch (nextErr) {
-      console.error(`❌ [RUSTDESK-WT:FLOW] Step 3/6 FAILED: Timeout or disconnect while waiting for RendezvousMessage:`, nextErr);
+      console.error(`❌ [JL-WT:FLOW] Step 3/6 FAILED: Timeout or disconnect while waiting for RendezvousMessage:`, nextErr);
       this.msgbox("error", "Error", "No response from rendezvous server");
       ws.close();
       return;
@@ -244,7 +237,7 @@ export default class Connection {
     const phr = msg.punch_hole_response;
     const rr = msg.relay_response;
     if (phr) {
-      console.warn(`⚠️ [RUSTDESK-WT:FLOW] Got PunchHoleResponse:`, phr);
+      console.warn(`⚠️ [JL-WT:FLOW] Got PunchHoleResponse:`, phr);
       if (phr?.other_failure) {
         this.msgbox("error", "Error", phr?.other_failure);
         return;
@@ -266,14 +259,14 @@ export default class Connection {
         }
       }
     } else if (rr) {
-      console.log(`🎉 [RUSTDESK-WT:FLOW] Step 3/6 SUCCESS! Got RelayResponse:`, rr);
+      console.log(`🎉 [JL-WT:FLOW] Step 3/6 SUCCESS! Got RelayResponse:`, rr);
       if (!rr.version) {
         this.msgbox("error", "Error", "Remote version is low, not support web");
         return;
       }
       await this.connectRelay(rr);
     } else {
-      console.error(`❌ [RUSTDESK-WT:FLOW] Step 3/6 UNKNOWN: RendezvousMessage contained neither phr nor rr:`, msg);
+      console.error(`❌ [JL-WT:FLOW] Step 3/6 UNKNOWN: RendezvousMessage contained neither phr nor rr:`, msg);
     }
   }
 
@@ -286,37 +279,41 @@ export default class Connection {
       uri = getDefaultUri(true);
     }
     const uuid = rr.uuid;
-    console.log(`🚀 [RUSTDESK-WT:FLOW] Step 4/6: Connecting to Relay server: ${uri}`);
+    console.log(`🚀 [JL-WT:FLOW] Step 4/6: Connecting to Relay server: ${uri}`);
     const ws = new WebTransportSocket(uri, false) as any;
     try {
       await ws.open();
-      console.log(`✅ [RUSTDESK-WT:FLOW] Step 4/6 Relay Socket OPENED!`);
+      console.log(`✅ [JL-WT:FLOW] Step 4/6 Relay Socket OPENED!`);
     } catch (relayOpenErr) {
-      console.error(`❌ [RUSTDESK-WT:FLOW] Step 4/6 FAILED: Relay open failed:`, relayOpenErr);
+      console.error(`❌ [JL-WT:FLOW] Step 4/6 FAILED: Relay open failed:`, relayOpenErr);
       this.msgbox("error", "Error", "Failed to connect to relay server");
       return;
     }
     this._ws = ws;
     const request_relay = rendezvous.RequestRelay.fromPartial({
-      licence_key: localStorage.getItem("key") || undefined,
+      licence_key: getEffectiveOption("key") || undefined,
       uuid,
       conn_type: this.connType,
     });
-    console.log(`📤 [RUSTDESK-WT:FLOW] Step 5/6: Sending RequestRelay:`, request_relay);
+    console.log(`📤 [JL-WT:FLOW] Step 5/6: Sending RequestRelay:`, request_relay);
     ws.sendRendezvous({ request_relay });
 
-    console.log(`🔑 [RUSTDESK-WT:FLOW] Step 6/6: Starting Sodium encryption handshake (secure) and msgLoop()...`);
+    console.log(`🔑 [JL-WT:FLOW] Step 6/6: Starting Sodium encryption handshake (secure) and msgLoop()...`);
     const secure = (await this.secure(pk)) || false;
-    console.log(`🎉 [RUSTDESK-WT:FLOW] Step 6/6 Encryption secure state: ${secure}. Triggering connection_ready event...`);
+    console.log(`🎉 [JL-WT:FLOW] Step 6/6 Encryption secure state: ${secure}. Triggering connection_ready event...`);
     globals.pushEvent("connection_ready", { secure, direct: false });
     await this.msgLoop();
   }
 
   async secure(pk: Uint8Array | undefined) {
     if (pk) {
-      const RS_PK = "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=";
+      const serverKey = getEffectiveOption("key");
       try {
-        pk = await globals.verify(pk, localStorage.getItem("key") || RS_PK);
+        if (serverKey) {
+          pk = await globals.verify(pk, serverKey);
+        } else {
+          pk = undefined;
+        }
         if (pk) {
           const idpk = message.IdPk.decode(pk);
           if (idpk.id == this._id) {
@@ -1344,25 +1341,10 @@ export default class Connection {
   }
 }
 
-function testDelay() {
-  var nearest = "";
-  HOSTS.forEach((host) => {
-    const now = new Date().getTime();
-    new WebTransportSocket(getrUriFromRs(host), true).open().then(() => {
-      console.log("latency of " + host + ": " + (new Date().getTime() - now));
-      if (!nearest) {
-        HOST = host;
-        localStorage.setItem("rendezvous-server", host);
-      }
-    });
-  });
-}
-
-testDelay();
-
 function getDefaultUri(isRelay: Boolean = false): string {
-  const host = localStorage.getItem("custom-rendezvous-server");
-  return getrUriFromRs(host || HOST, isRelay);
+  const relayHost = isRelay ? getEffectiveOption("relay-server") : "";
+  const host = relayHost || getDefaultRendezvousHost();
+  return getrUriFromRs(host, isRelay);
 }
 
 function getrUriFromRs(
@@ -1370,15 +1352,7 @@ function getrUriFromRs(
   isRelay: Boolean = false,
   roffset: number = 0
 ): string {
-  uri = uri.replace(/^(https?|wss?):\/\//i, "");
-  if (uri.indexOf(":") > 0) {
-    const tmp = uri.split(":");
-    const port = parseInt(tmp[1]);
-    uri = tmp[0] + ":" + (port + (isRelay ? roffset || 3 : 2));
-  } else {
-    uri += ":" + (PORT + (isRelay ? 3 : 2));
-  }
-  return SCHEMA + uri;
+  return resolveWsUrl(uri, Boolean(isRelay), roffset);
 }
 
 function hash(datas: (string | Uint8Array)[]): Uint8Array {

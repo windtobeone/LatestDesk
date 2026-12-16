@@ -4,6 +4,14 @@ import { CursorData } from "./message";
 import { loadVp9 } from "./codec";
 import { checkIfRetry, version } from "./gen_js_from_hbb";
 import { initZstd, translate } from "./common";
+import {
+  getAppName,
+  getEffectiveOption,
+  getMergedOptions,
+  isOverriddenOption,
+  parseCustomConfig,
+  resolveApiServer,
+} from "./custom_config";
 import PCMPlayer from "pcm-player";
 
 export let curConn = undefined;
@@ -301,6 +309,10 @@ window.setByName = (name, value, value2) => {
       try {
         const opts = JSON.parse(value);
         for (const [k, v] of Object.entries(opts)) {
+          if (isOverriddenOption(k)) {
+            console.warn(`Option ${k} is overridden by custom config and cannot be changed`);
+            continue;
+          }
           localStorage.setItem(k, v);
         }
       } catch (e) {
@@ -483,6 +495,10 @@ window.setByName = (name, value, value2) => {
     case 'option:local':
     case 'option':
       value = JSON.parse(value);
+      if (isOverriddenOption(value.name)) {
+        console.warn(`Option ${value.name} is overridden by custom config and cannot be changed`);
+        break;
+      }
       localStorage.setItem(value.name, value.value);
       break;
     case 'input_os_password':
@@ -544,14 +560,10 @@ function _getByName(name, arg) {
       console.log("DEBUG option:session", arg, "val is:", JSON.stringify(val), "returning:", retVal);
       return retVal;
     case 'api_server':
-      let rsv = localStorage.getItem("custom-rendezvous-server") || "";
-      if (rsv.indexOf(":") > 0) {
-        rsv = rsv.split(":")[0];
-      }
-      if (!rsv) {
-        rsv = "127.0.0.1";
-      }
-      return "http://" + rsv + ":21114";
+      return resolveApiServer();
+    case 'app-name':
+    case 'app_name':
+      return getAppName();
     case 'get_conn_status':
       const statusNum = curConn ? (curConn._firstFrame ? 1 : 0) : -1;
       const status = {
@@ -562,12 +574,7 @@ function _getByName(name, arg) {
     case 'is_using_public_server':
       return 'false';
     case 'options':
-      const options = {};
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        options[k] = localStorage.getItem(k);
-      }
-      return options;
+      return getMergedOptions();
     case 'peers':
       return getPeersForDart();
     case 'remote_id':
@@ -605,7 +612,7 @@ function _getByName(name, arg) {
       return localStorage.getItem(`envvar:${arg}`) || '';
     case 'option:local':
     case 'option':
-      return localStorage.getItem(arg);
+      return getEffectiveOption(arg);
     case 'image_quality':
       return curConn.getImageQuality();
     case 'translate':
@@ -632,6 +639,7 @@ export function playAudio(packet) {
 }
 
 window.init = async () => {
+  parseCustomConfig(true);
   if (yuvWorker) {
     yuvWorker.onmessage = (e) => {
       onRgba(0, e.data);
