@@ -258,7 +258,9 @@ export function resolveWsUrl(
     return `${scheme}${host}${isRelay ? "/ws/relay" : "/ws/id"}`;
   }
 
-  const basePort = port || DEFAULT_RENDEZVOUS_PORT;
-  const targetPort = basePort + (isRelay ? relayPortOffset || 3 : 2);
+  const basePort = port ?? DEFAULT_RENDEZVOUS_PORT;
+  const relayOffset = port !== undefined && relayPortOffset ? relayPortOffset : 3;
+  const targetPort = basePort + (isRelay ? relayOffset : 2);
   return `${scheme}${host}:${targetPort}`;
 }
+
