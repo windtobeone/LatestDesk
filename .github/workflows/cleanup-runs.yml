@@ -1,0 +1,142 @@
+name: Cleanup Old Workflow Runs
+
+on:
+  schedule:
+    # Weekly cleanup every Sunday at 03:00 UTC (11:00 CST)
+    - cron: '0 3 * * 0'
+  workflow_dispatch:
+    inputs:
+      keep_success_days:
+        description: 'Days to retain successful workflow runs'
+        required: false
+        default: '7'
+        type: string
+      keep_failure_days:
+        description: 'Days to retain failed/timed-out workflow runs'
+        required: false
+        default: '3'
+        type: string
+      keep_skipped_days:
+        description: 'Days to retain skipped/cancelled workflow runs (0 = delete immediately)'
+        required: false
+        default: '0'
+        type: string
+      dry_run:
+        description: 'Preview matching runs without deleting them'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup:
+    name: Prune Expired Workflow Runs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete expired workflow runs (never touches Actions Cache)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          KEEP_SUCCESS_DAYS: ${{ inputs.keep_success_days || '7' }}
+          KEEP_FAILURE_DAYS: ${{ inputs.keep_failure_days || '3' }}
+          KEEP_SKIPPED_DAYS: ${{ inputs.keep_skipped_days || '0' }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          python3 - <<'PY'
+          import datetime as dt
+          import json
+          import os
+          import sys
+          import urllib.error
+          import urllib.request
+
+          token = os.environ["GH_TOKEN"]
+          repo = os.environ["GH_REPO"]
+          current_run_id = int(os.environ["CURRENT_RUN_ID"])
+          keep_success = max(0, int(os.environ.get("KEEP_SUCCESS_DAYS", "7") or "7"))
+          keep_failure = max(0, int(os.environ.get("KEEP_FAILURE_DAYS", "3") or "3"))
+          keep_skipped = max(0, int(os.environ.get("KEEP_SKIPPED_DAYS", "0") or "0"))
+          dry_run = os.environ.get("DRY_RUN", "false").strip().lower() == "true"
+
+          now = dt.datetime.now(dt.timezone.utc)
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "LatestDesk-Cleanup-Runs",
+          }
+
+          def api_req(method, url):
+              req = urllib.request.Request(url, headers=headers, method=method)
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return resp.status, resp.read()
+
+          def parse_ts(raw):
+              return dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+
+          deleted = 0
+          kept = 0
+          errors = 0
+          max_deletions = 500
+
+          for page in range(1, 21):
+              url = f"https://api.github.com/repos/{repo}/actions/runs?per_page=100&page={page}"
+              _, body = api_req("GET", url)
+              runs = json.loads(body).get("workflow_runs", [])
+              if not runs:
+                  break
+
+              for run in runs:
+                  rid = run["id"]
+                  status = run.get("status", "")
+                  conclusion = run.get("conclusion") or ""
+                  name = run.get("name", "")
+                  created_raw = run.get("created_at") or ""
+
+                  if rid == current_run_id or status != "completed":
+                      kept += 1
+                      continue
+
+                  try:
+                      age_days = (now - parse_ts(created_raw)).total_seconds() / 86400.0
+                  except Exception:
+                      kept += 1
+                      continue
+
+                  if conclusion in ("skipped", "cancelled"):
+                      threshold = keep_skipped
+                  elif conclusion in ("failure", "timed_out", "startup_failure", "action_required"):
+                      threshold = keep_failure
+                  else:
+                      threshold = keep_success
+
+                  if age_days < threshold:
+                      kept += 1
+                      continue
+
+                  if deleted >= max_deletions:
+                      print(f"Info: Reached per-run deletion cap ({max_deletions}); stopping cleanly.")
+                      break
+
+                  if dry_run:
+                      print(f"[DRY-RUN] Would delete run #{rid} ({name}, conclusion={conclusion}, age={age_days:.1f}d)")
+                      deleted += 1
+                      continue
+
+                  del_url = f"https://api.github.com/repos/{repo}/actions/runs/{rid}"
+                  try:
+                      api_req("DELETE", del_url)
+                      print(f"Deleted run #{rid} ({name}, conclusion={conclusion}, age={age_days:.1f}d)")
+                      deleted += 1
+                  except urllib.error.HTTPError as e:
+                      print(f"Warn: Failed to delete run #{rid} (HTTP {e.code})", file=sys.stderr)
+                      errors += 1
+
+              if deleted >= max_deletions:
+                  break
+
+          print(f"Summary: deleted={deleted}, kept={kept}, errors={errors}, dry_run={dry_run}")
+          PY
