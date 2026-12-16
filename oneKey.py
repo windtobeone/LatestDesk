@@ -401,7 +401,9 @@ REPLACEMENTS = {
     ],
     "src/common.rs": [
         ('"https://admin.rustdesk.com"', f'"{NEW_URL}"'),
-        ('host == "rustdesk.com" || host.ends_with(".rustdesk.com")', f'host == "{NEW_DOMAIN}" || host.ends_with(".{NEW_DOMAIN}")'),
+        # NOTE: NEVER rewrite `is_public()` to match NEW_DOMAIN!
+        # `is_public(url)` disables /api/sysinfo, /api/heartbeat, /api/audit, and /api/switch-grant
+        # when true; it must remain matching only upstream `rustdesk.com`.
         ('"https://admin.rustdesk.com/api/login"', f'"{NEW_URL}/api/login"'),
         ('"5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM="', f'"{NEW_PUB_KEY}"')
     ],
