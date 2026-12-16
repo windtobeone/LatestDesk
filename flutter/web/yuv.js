@@ -4,14 +4,11 @@ fetch('yuv.wasm').then(function (res) { return res.arrayBuffer(); })
   .then(function (file) { return WebAssembly.instantiate(file); })
   .then(function (wasm) {
     wasmExports = wasm.instance.exports;
-    console.log('yuv ready');
   });
 
 var yPtr, yPtrLen, uPtr, uPtrLen, vPtr, vPtrLen, outPtr, outPtrLen;
-let testSpeed = [0, 0];
 function I420ToARGB(yb) {
   if (!wasmExports) return;
-  var tm0 = new Date().getTime();
   var { malloc, free, memory } = wasmExports;
   var HEAPU8 = new Uint8Array(memory.buffer);
   let n = yb.y.bytes.length;
@@ -48,12 +45,6 @@ function I420ToARGB(yb) {
   // var res = wasmExports.AVX_YUV_to_ARGB(outPtr, yPtr, yb.y.stride, uPtr, yb.u.stride, vPtr, yb.v.stride, w, h);
   var res = wasmExports.yuv420_rgb24_std(w, h, yPtr, uPtr, vPtr, yb.y.stride, yb.v.stride, outPtr, w * 4, 1);
   var out = HEAPU8.slice(outPtr, outPtr + n);
-  testSpeed[1] += new Date().getTime() - tm0;
-  testSpeed[0] += 1;
-  if (testSpeed[0] > 30) {
-    console.log('yuv: ' + parseInt('' + testSpeed[1] / testSpeed[0]));
-    testSpeed = [0, 0];
-  }
   return out;
 }
 

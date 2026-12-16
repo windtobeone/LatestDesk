@@ -138,7 +138,7 @@ export default class Websock {
         clearTimeout(openTimer);
         this._latency = new Date().getTime() - this._latency;
         this._status = "open";
-        if (this._websocket?.protocol) {
+        if (isDebugWs() && this._websocket?.protocol) {
           console.info("Server chose sub-protocol: " + this._websocket.protocol);
         }
         this._flushPendingSends();

@@ -24,7 +24,6 @@ if (typeof window !== "undefined") {
   window.addEventListener('message', (event) => {
     const data = event.data;
     if (data && data.type === 'INIT_CONN') {
-      console.log("[JS Bridge] Received INIT_CONN message:", data);
       if (data.viewOnly !== undefined) {
         iframeViewOnly = !!data.viewOnly;
       }
@@ -379,9 +378,11 @@ export default class Connection {
             throw new Error("WebRTC DTLS identity verification failed (fail-closed)");
           }
           const direct = await activeWebRtc.isDirectConnection();
-          console.info(
-            `[WebRTC] Connected (secure=true, direct=${direct}, latency=${activeWebRtc.latency()}ms)`
-          );
+          if ((globalThis as any).__JL_DEBUG_WEBRTC__ || (globalThis as any).__JL_DEBUG_WS__) {
+            console.info(
+              `[WebRTC] Connected (secure=true, direct=${direct}, latency=${activeWebRtc.latency()}ms)`
+            );
+          }
           globals.pushEvent("connection_ready", {
             secure: true,
             direct,
@@ -593,7 +594,6 @@ export default class Connection {
           }, 500);
         }
       } else if (msg?.peer_info) {
-        console.log("[JS] Received peer_info in msgLoop:", msg.peer_info);
         this.handlePeerInfo(msg.peer_info);
         setTimeout(() => {
           try { this.inputMouse(0, 0, 0); } catch(e){}
@@ -615,7 +615,6 @@ export default class Connection {
         // globals.pushEvent("clipboard", cb);
       } else if ((msg as any)?.back_notification) {
         const bn = (msg as any).back_notification;
-        console.log("[JS] Received back_notification:", JSON.stringify(bn));
         if (bn.privacy_mode_state !== undefined) {
           const state = bn.privacy_mode_state;
           const on = (state === 4 || state === 2 || state === "PrvOnSucceeded" || state === "PrvOnByOther"); // PrvOnSucceeded = 4, PrvOnByOther = 2
@@ -1030,7 +1029,6 @@ export default class Connection {
         const p = this._password.toString();
         if (p != this.getOption("password")) {
           this.setOption("password", p);
-          console.log("remember password of " + this._id);
         }
       }
     } else {
@@ -1058,7 +1056,6 @@ export default class Connection {
       globals.pushEvent("chat", { text: misc.chat_message.text });
     } else if (misc.permission_info) {
       const p = misc.permission_info;
-      console.info("Change permission " + p.permission + " -> " + p.enabled);
       let name;
       switch (p.permission) {
         case message.PermissionInfo_Permission.Keyboard:
@@ -1181,7 +1178,6 @@ export default class Connection {
 
   changeResolution(width: number, height: number) {
     const display = this._display !== undefined ? this._display : 0;
-    console.log("[Connection] changeResolution called, sending resolution:", width, "x", height, "display:", display);
     const resolution = message.Resolution.fromPartial({ width, height });
     const change_display_resolution = message.DisplayResolution.fromPartial({ display, resolution });
     const change_resolution = resolution;
@@ -1529,7 +1525,6 @@ export default class Connection {
   }
 
   handleTerminalAction(actionName: string, payload: any) {
-    console.log("[WSS Terminal] handleTerminalAction called:", actionName, JSON.stringify(payload));
     const terminalId = payload.terminal_id;
     if (terminalId === undefined) return;
 
@@ -1558,12 +1553,10 @@ export default class Connection {
     const terminal_action = message.TerminalAction.fromPartial({
       open
     });
-    console.log("[WSS Terminal] Sending TerminalAction(open):", JSON.stringify(terminal_action));
     this._ws?.sendMessage({ terminal_action });
   }
 
   private sendTerminalInput(terminalId: number, dataStr: string) {
-    console.log("[WSS Terminal] Sending TerminalAction(input) len:", dataStr ? dataStr.length : 0);
     if (!dataStr) return;
     const bytes = new TextEncoder().encode(dataStr);
 
@@ -1587,7 +1580,6 @@ export default class Connection {
     const terminal_action = message.TerminalAction.fromPartial({
       resize
     });
-    console.log("[WSS Terminal] Sending TerminalAction(resize):", JSON.stringify(terminal_action));
     this._ws?.sendMessage({ terminal_action });
   }
 
@@ -1598,12 +1590,10 @@ export default class Connection {
     const terminal_action = message.TerminalAction.fromPartial({
       close
     });
-    console.log("[WSS Terminal] Sending TerminalAction(close):", JSON.stringify(terminal_action));
     this._ws?.sendMessage({ terminal_action });
   }
 
   private async dispatchTerminalResponse(resp: message.TerminalResponse) {
-    console.log("[WSS Terminal] Received TerminalResponse from peer:", JSON.stringify(resp));
     const terminalId = resp.opened ? resp.opened.terminal_id : (resp.data ? resp.data.terminal_id : (resp.closed ? resp.closed.terminal_id : (resp.error ? resp.error.terminal_id : 0)));
     const evtData: Record<string, any> = {
       name: 'terminal_response',
@@ -1648,7 +1638,6 @@ export default class Connection {
       evtData.message = resp.error.message;
     }
 
-    console.log("[WSS Terminal] Dispatching terminal event to Dart:", JSON.stringify(evtData));
     globals.pushEvent(evtData.name, evtData);
   }
 }

@@ -93,13 +93,15 @@ export async function probeWebCodecsCapabilities(): Promise<WebCodecsCapabilitie
       codecStrings,
     };
     cachedCapabilities = caps;
-    console.info("[WebCodecs] Probed capabilities:", {
-      available: caps.available,
-      h264: caps.h264,
-      vp9: caps.vp9,
-      av1: caps.av1,
-      h265: caps.h265,
-    });
+    if ((globalThis as any).__JL_DEBUG_WEBCODECS__ || (globalThis as any).__JL_DEBUG_WS__) {
+      console.info("[WebCodecs] Probed capabilities:", {
+        available: caps.available,
+        h264: caps.h264,
+        vp9: caps.vp9,
+        av1: caps.av1,
+        h265: caps.h265,
+      });
+    }
     return caps;
   })();
 

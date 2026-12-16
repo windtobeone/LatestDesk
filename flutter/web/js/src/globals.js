@@ -394,15 +394,13 @@ export function decrypt(signed, nonce, key) {
 }
 
 window.setByName = (name, value, value2) => {
-  console.log("FFI setByName called:", name, "value:", value, "value2:", value2);
   switch (name) {
     case 'session_start':
       try {
         const info = JSON.parse(value);
-        console.log("[WSS Terminal] session_start called value:", value);
         let conn = getConn();
         if (conn && conn._id === info.id) {
-          console.log("[WSS Terminal] session_start: reusing existing connection for", info.id, "type:", conn.connType);
+          // reuse existing connection
         } else {
           conn = newConn();
           conn._id = info.id;
@@ -418,7 +416,6 @@ window.setByName = (name, value, value2) => {
           } else {
             conn.connType = 0; // ConnType.DEFAULT_CONN
           }
-          console.log("[WSS Terminal] session_start: creating new connection, type:", conn.connType, "admin:", conn.isTerminalAdmin);
           startConn(info.id);
         }
       } catch (e) {
@@ -428,7 +425,6 @@ window.setByName = (name, value, value2) => {
     case 'session_add_sync':
       try {
         const info = JSON.parse(value);
-        console.log("[WSS Terminal] session_add_sync called value:", value);
         const conn = newConn();
         conn._id = info.id;
         const isTerminalAdmin = localStorage.getItem('envvar:IS_TERMINAL_ADMIN') === 'Y';
@@ -443,7 +439,6 @@ window.setByName = (name, value, value2) => {
         } else {
           conn.connType = 0; // ConnType.DEFAULT_CONN
         }
-        console.log("[WSS Terminal] session_add_sync: connection type set to:", conn.connType, "admin:", conn.isTerminalAdmin);
         startConn(info.id);
       } catch (e) {
         console.error("session_add_sync error:", e);
@@ -689,7 +684,6 @@ function getPeersForDart() {
 }
 
 function _getByName(name, arg) {
-  console.log("FFI _getByName called:", name, "arg:", arg);
   switch (name) {
     case 'session_verify_license':
       return window.verifyLicense(arg);
@@ -704,7 +698,6 @@ function _getByName(name, arg) {
       if (arg === 'scroll_style' && !retVal) {
         retVal = 'scrollauto';
       }
-      console.log("DEBUG option:session", arg, "val is:", JSON.stringify(val), "returning:", retVal);
       return retVal;
     case 'api_server':
       return resolveApiServer();
@@ -800,7 +793,6 @@ window.init = async () => {
     loadVp9(() => { });
   }
   await initZstd();
-  console.log('init done');
   if (typeof window.onInitFinished === 'function') {
     window.onInitFinished();
   }
@@ -848,8 +840,8 @@ export function copyToClipboard(text) {
 }
 
 window.addEventListener('error', (event) => {
-  console.log("!!! UNHANDLED ERROR:", event.error ? event.error.stack : event.message);
+  console.error("Unhandled error:", event.error ? event.error.stack : event.message);
 });
 window.addEventListener('unhandledrejection', (event) => {
-  console.log("!!! UNHANDLED REJECTION:", event.reason);
+  console.error("Unhandled rejection:", event.reason);
 });

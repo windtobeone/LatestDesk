@@ -27,7 +27,6 @@ export async function loadVp9(callback) {
   // currently available in Firefox and Chrome with experimental flags enabled.
   // 所有主流浏览器均默认于2018年1月5日禁用SharedArrayBuffer
   const isSIMD = await simd();
-  console.log('isSIMD: ' + isSIMD);
   window.OGVLoader.loadClass(
     isSIMD ? "OGVDecoderVideoVP9SIMDW" : "OGVDecoderVideoVP9W",
     (videoCodecClass) => {
