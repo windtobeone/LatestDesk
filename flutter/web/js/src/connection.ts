@@ -368,6 +368,7 @@ export default class Connection {
             activeWebRtc.addRemoteCandidate(m.ice_candidate.candidate);
           }
         });
+        let webrtcConnected = false;
         try {
           await activeWebRtc.applyAnswerAndWaitOpen(rr.webrtc_sdp_answer, 2800);
           cleanupSignaling(false);
@@ -388,15 +389,18 @@ export default class Connection {
             direct,
             stream_type: direct ? "WebRTC (Direct)" : "WebRTC (Relay)",
           });
-          await this.msgLoop();
-          return;
+          webrtcConnected = true;
         } catch (webrtcErr) {
+          cleanupSignaling(true);
+          if (this._closed) return;
           console.warn(
             "[WebRTC] Direct path did not complete, falling back to WebSocket relay:",
             webrtcErr
           );
-          cleanupSignaling(true);
-          if (this._closed) return;
+        }
+        if (webrtcConnected) {
+          await this.msgLoop();
+          return;
         }
       } else {
         cleanupSignaling(true);
