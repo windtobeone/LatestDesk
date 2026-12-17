@@ -1,8 +1,24 @@
 import { defineConfig } from 'vite';
 import path from 'path';
 
+function silencePcmPlayerLog() {
+    return {
+        name: 'silence-pcm-player-log',
+        transform(code, id) {
+            if (id.includes('pcm-player') && code.includes('start vs current')) {
+                return {
+                    code: code.replace(/console\.log\([^)]*start vs current[^)]*\);?/g, ''),
+                    map: null,
+                };
+            }
+            return null;
+        },
+    };
+}
+
 export default defineConfig({
     base: './',
+    plugins: [silencePcmPlayerLog()],
     resolve: {
         alias: {
             'libsodium-wrappers': path.resolve(__dirname, 'node_modules/libsodium-wrappers/dist/modules/libsodium-wrappers.js'),

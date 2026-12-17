@@ -1377,7 +1377,18 @@ class FfiModel with ChangeNotifier {
         waitForFirstImage.value = true;
         isRefreshing = false;
       }
-      Map<String, dynamic> features = json.decode(evt['features']);
+      final rawFeatures = evt['features'];
+      Map<String, dynamic> features = {};
+      if (rawFeatures is String && rawFeatures.isNotEmpty) {
+        try {
+          final decoded = json.decode(rawFeatures);
+          if (decoded is Map<String, dynamic>) {
+            features = decoded;
+          }
+        } catch (_) {}
+      } else if (rawFeatures is Map<String, dynamic>) {
+        features = rawFeatures;
+      }
       _pi.features.privacyMode = features['privacy_mode'] == true;
       if (!isCache) {
         handleResolutions(peerId, evt["resolutions"]);
