@@ -1,5 +1,7 @@
 import os
 import re
+import json
+import html
 import base64
 import subprocess
 
@@ -40,6 +42,515 @@ for suffix in [".EXE", ".MSI", ".DEB", ".RPM", ".DMG", ".APK", ".AAB", ".APPIMAG
     if NEW_EXE_BASE_NAME.endswith(suffix):
         NEW_EXE_BASE_NAME = NEW_EXE_BASE_NAME[:-len(suffix)]
         break
+
+
+def _is_http_url(url: str) -> bool:
+    if not isinstance(url, str):
+        return False
+    u = url.strip()
+    if not u or any(ch.isspace() or ord(ch) < 32 for ch in u):
+        return False
+    parsed = urlparse(u)
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
+def _strip_ctrl(s: str) -> str:
+    return "".join(ch for ch in (s or "") if ord(ch) >= 32).strip()
+
+
+def _escape_dart_sq(s: str) -> str:
+    return (
+        _strip_ctrl(s)
+        .replace("\\", "\\\\")
+        .replace("'", "\\'")
+        .replace("$", "\\$")
+    )
+
+
+def _escape_dq(s: str) -> str:
+    return (
+        _strip_ctrl(s)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+    )
+
+
+def _escape_xcconfig(s: str) -> str:
+    # Xcode xcconfig treats `//` as a line comment.
+    return _strip_ctrl(s).replace("//", "/")
+
+
+def _escape_tis_html(s: str) -> str:
+    return (
+        html.escape(_strip_ctrl(s), quote=True)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+    )
+
+
+def _parse_bool_env(name: str):
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return None
+    low = raw.strip().lower()
+    if low in ("1", "true", "yes", "y", "on"):
+        return True
+    if low in ("0", "false", "no", "n", "off"):
+        return False
+    return None
+
+
+def load_about_config(default_company: str) -> dict:
+    cfg = {
+        "company": _strip_ctrl(default_company) or "CustomClient",
+        "showCopyright": True,
+        "showSlogan": False,
+        "slogan": "",
+        "showPrivacy": False,
+        "privacyUrl": "",
+        "privacyLabel": "",
+        "showWebsite": False,
+        "websiteUrl": "",
+        "websiteLabel": "",
+    }
+
+    custom_txt_b64 = os.getenv("CUSTOM_TXT_BASE64", "").strip()
+    if custom_txt_b64:
+        try:
+            raw = base64.b64decode(custom_txt_b64)
+            # libsodium crypto_sign prepends a 64-byte Ed25519 signature before raw UTF-8 JSON bytes
+            payload_bytes = raw if raw.lstrip().startswith(b"{") else (raw[64:] if len(raw) > 64 else raw)
+            parsed = json.loads(payload_bytes.decode("utf-8"))
+            about = parsed.get("about") if isinstance(parsed, dict) else None
+            if isinstance(about, dict):
+                company = _strip_ctrl(str(about.get("company") or ""))
+                if company:
+                    cfg["company"] = company
+                if isinstance(about.get("showCopyright"), bool):
+                    cfg["showCopyright"] = about["showCopyright"]
+                if isinstance(about.get("showSlogan"), bool):
+                    cfg["showSlogan"] = about["showSlogan"]
+                cfg["slogan"] = _strip_ctrl(str(about.get("slogan") or ""))
+                if isinstance(about.get("showPrivacy"), bool):
+                    cfg["showPrivacy"] = about["showPrivacy"]
+                cfg["privacyUrl"] = _strip_ctrl(str(about.get("privacyUrl") or ""))
+                cfg["privacyLabel"] = _strip_ctrl(str(about.get("privacyLabel") or ""))
+                if isinstance(about.get("showWebsite"), bool):
+                    cfg["showWebsite"] = about["showWebsite"]
+                cfg["websiteUrl"] = _strip_ctrl(str(about.get("websiteUrl") or ""))
+                cfg["websiteLabel"] = _strip_ctrl(str(about.get("websiteLabel") or ""))
+        except Exception as e:
+            print(f"Warn: Failed to parse about config from CUSTOM_TXT_BASE64: {e}")
+
+    # Optional env overrides for local/manual builds
+    env_company = _strip_ctrl(os.getenv("ABOUT_COMPANY", "") or os.getenv("NEW_COMPANY", ""))
+    if env_company:
+        cfg["company"] = env_company
+    for env_key, cfg_key in [
+        ("ABOUT_SHOW_COPYRIGHT", "showCopyright"),
+        ("ABOUT_SHOW_SLOGAN", "showSlogan"),
+        ("ABOUT_SHOW_PRIVACY", "showPrivacy"),
+        ("ABOUT_SHOW_WEBSITE", "showWebsite"),
+    ]:
+        val = _parse_bool_env(env_key)
+        if val is not None:
+            cfg[cfg_key] = val
+    for env_key, cfg_key in [
+        ("ABOUT_SLOGAN", "slogan"),
+        ("ABOUT_PRIVACY_URL", "privacyUrl"),
+        ("ABOUT_PRIVACY_LABEL", "privacyLabel"),
+        ("ABOUT_WEBSITE_URL", "websiteUrl"),
+        ("ABOUT_WEBSITE_LABEL", "websiteLabel"),
+    ]:
+        env_val = _strip_ctrl(os.getenv(env_key, ""))
+        if env_val:
+            cfg[cfg_key] = env_val
+
+    # Enforce invariants
+    if not cfg["showCopyright"]:
+        cfg["showSlogan"] = False
+        cfg["slogan"] = ""
+    elif not cfg["slogan"]:
+        cfg["showSlogan"] = False
+
+    if not cfg["showPrivacy"] or not _is_http_url(cfg["privacyUrl"]):
+        cfg["showPrivacy"] = False
+        cfg["privacyUrl"] = ""
+        cfg["privacyLabel"] = ""
+
+    if not cfg["showWebsite"] or not _is_http_url(cfg["websiteUrl"]):
+        cfg["showWebsite"] = False
+        cfg["websiteUrl"] = ""
+        cfg["websiteLabel"] = ""
+
+    return cfg
+
+
+ABOUT_CFG = load_about_config(NEW_APP_NAME)
+NEW_COMPANY = ABOUT_CFG["company"]
+NEW_WEBSITE_URL = ABOUT_CFG["websiteUrl"] if ABOUT_CFG["showWebsite"] else NEW_URL
+NEW_PRIVACY_URL = ABOUT_CFG["privacyUrl"] if ABOUT_CFG["showPrivacy"] else NEW_URL
+
+
+def _website_display_label(about_cfg: dict) -> str:
+    if about_cfg["websiteLabel"]:
+        return about_cfg["websiteLabel"]
+    parsed = urlparse(about_cfg["websiteUrl"])
+    return parsed.netloc or about_cfg["websiteUrl"]
+
+
+def build_desktop_about_block(about_cfg: dict) -> str:
+    widgets = []
+    if about_cfg["showPrivacy"]:
+        p_url = _escape_dart_sq(about_cfg["privacyUrl"])
+        p_text = (
+            f"'{_escape_dart_sq(about_cfg['privacyLabel'])}'"
+            if about_cfg["privacyLabel"]
+            else "translate('Privacy Statement')"
+        )
+        widgets.append(
+            f"""              InkWell(
+                  onTap: () {{
+                    launchUrlString('{p_url}');
+                  }},
+                  child: Text(
+                    {p_text},
+                    style: linkStyle,
+                  ).marginSymmetric(vertical: 4.0))"""
+        )
+
+    if about_cfg["showWebsite"]:
+        w_url = _escape_dart_sq(about_cfg["websiteUrl"])
+        w_text = (
+            f"'{_escape_dart_sq(about_cfg['websiteLabel'])}'"
+            if about_cfg["websiteLabel"]
+            else "translate('Website')"
+        )
+        widgets.append(
+            f"""              InkWell(
+                  onTap: () {{
+                    launchUrlString('{w_url}');
+                  }},
+                  child: Text(
+                    {w_text},
+                    style: linkStyle,
+                  ).marginSymmetric(vertical: 4.0))"""
+        )
+
+    if about_cfg["showCopyright"]:
+        company_dart = _escape_dart_sq(about_cfg["company"])
+        banner_children = [
+            f"""                          Text(
+                            'Copyright © ${{DateTime.now().toString().substring(0, 4)}} {company_dart}${{license.trim().isNotEmpty ? "\\n$license" : ""}}',
+                            style: const TextStyle(color: Colors.white),
+                          )"""
+        ]
+        if about_cfg["showSlogan"] and about_cfg["slogan"]:
+            slogan_dart = _escape_dart_sq(about_cfg["slogan"])
+            banner_children.append(
+                f"""                          const SizedBox(height: 6),
+                          Text(
+                            '{slogan_dart}',
+                            style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white),
+                          )"""
+            )
+        banner_children_str = ",\n".join(banner_children)
+        widgets.append(
+            f"""              Container(
+                decoration: const BoxDecoration(color: Color(0xFF2c8cff)),
+                padding:
+                    const EdgeInsets.symmetric(vertical: 24, horizontal: 8),
+                child: SelectionArea(
+                    child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+{banner_children_str}
+                        ],
+                      ),
+                    ),
+                  ],
+                )),
+              ).marginSymmetric(vertical: 4.0)"""
+        )
+
+    if not widgets:
+        return "              const SizedBox.shrink()"
+    return ",\n".join(widgets)
+
+
+def build_mobile_version_tile(about_cfg: dict) -> str:
+    if about_cfg["showWebsite"]:
+        w_url = _escape_dart_sq(about_cfg["websiteUrl"])
+        w_label = _escape_dart_sq(_website_display_label(about_cfg))
+        return f"""            SettingsTile(
+                onPressed: (context) async {{
+                  await launchUrl(Uri.parse('{w_url}'));
+                }},
+                title: Text('${{translate('Version')}}: $version'),
+                value: Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Text('{w_label}',
+                      style: TextStyle(
+                        decoration: TextDecoration.underline,
+                      )),
+                ),
+                leading: Icon(Icons.info)),"""
+    return """            SettingsTile(
+                title: Text('${translate('Version')}: $version'),
+                leading: Icon(Icons.info)),"""
+
+
+def build_mobile_tail_tiles(about_cfg: dict) -> str:
+    tiles = []
+    if about_cfg["showPrivacy"]:
+        p_url = _escape_dart_sq(about_cfg["privacyUrl"])
+        p_text = (
+            f"'{_escape_dart_sq(about_cfg['privacyLabel'])}'"
+            if about_cfg["privacyLabel"]
+            else 'translate("Privacy Statement")'
+        )
+        tiles.append(
+            f"""            SettingsTile(
+              title: Text({p_text}),
+              onPressed: (context) =>
+                  launchUrlString('{p_url}'),
+              leading: Icon(Icons.privacy_tip),
+            )"""
+        )
+    if about_cfg["showCopyright"]:
+        company_dart = _escape_dart_sq(about_cfg["company"])
+        if about_cfg["showSlogan"] and about_cfg["slogan"]:
+            slogan_dart = _escape_dart_sq(about_cfg["slogan"])
+            tiles.append(
+                f"""            SettingsTile(
+              title: Text('Copyright © ${{DateTime.now().toString().substring(0, 4)}} {company_dart}'),
+              value: Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Text('{slogan_dart}'),
+              ),
+              leading: Icon(Icons.copyright),
+            )"""
+            )
+        else:
+            tiles.append(
+                f"""            SettingsTile(
+              title: Text('Copyright © ${{DateTime.now().toString().substring(0, 4)}} {company_dart}'),
+              leading: Icon(Icons.copyright),
+            )"""
+            )
+    if not tiles:
+        return ""
+    return ",\n".join(tiles) + "\n"
+
+
+def build_mobile_show_about(about_cfg: dict) -> str:
+    children = ["        Text('Version: $version')"]
+    if about_cfg["showWebsite"]:
+        w_url = _escape_dart_sq(about_cfg["websiteUrl"])
+        w_label = _escape_dart_sq(_website_display_label(about_cfg))
+        children.append(
+            f"""        InkWell(
+            onTap: () async {{
+              const url = '{w_url}';
+              await launchUrl(Uri.parse(url));
+            }},
+            child: Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Text('{w_label}',
+                  style: TextStyle(
+                    decoration: TextDecoration.underline,
+                  )),
+            ))"""
+        )
+    if about_cfg["showCopyright"]:
+        company_dart = _escape_dart_sq(about_cfg["company"])
+        children.append(
+            f"        Text('Copyright © ${{DateTime.now().toString().substring(0, 4)}} {company_dart}')"
+        )
+        if about_cfg["showSlogan"] and about_cfg["slogan"]:
+            slogan_dart = _escape_dart_sq(about_cfg["slogan"])
+            children.append(
+                f"        Text('{slogan_dart}', style: const TextStyle(fontWeight: FontWeight.w700))"
+            )
+    children_str = ",\n".join(children) + ","
+    return f"""void showAbout(OverlayDialogManager dialogManager) {{
+  dialogManager.show((setState, close, context) {{
+    return CustomAlertDialog(
+      title: Text(translate('About RustDesk')),
+      content: Wrap(direction: Axis.vertical, spacing: 12, children: [
+{children_str}
+      ]),
+      actions: [],
+    );
+  }}, clickMaskDismiss: true, backDismiss: true);
+}}"""
+
+
+def build_sciter_show_about(about_cfg: dict) -> str:
+    parts = [
+        '            <div>Version: " + handler.get_version() + " \\',
+        '            <div>Fingerprint: " + handler.get_fingerprint() + " \\',
+    ]
+    if about_cfg["showPrivacy"]:
+        p_url = _escape_tis_html(about_cfg["privacyUrl"])
+        p_label_expr = (
+            f'"{_escape_tis_html(about_cfg["privacyLabel"])}"'
+            if about_cfg["privacyLabel"]
+            else 'translate("Privacy Statement")'
+        )
+        parts.append(
+            f'            <div .link .custom-event url=\'{p_url}\'>" + {p_label_expr} + "</div> \\'
+        )
+    if about_cfg["showWebsite"]:
+        w_url = _escape_tis_html(about_cfg["websiteUrl"])
+        w_label_expr = (
+            f'"{_escape_tis_html(about_cfg["websiteLabel"])}"'
+            if about_cfg["websiteLabel"]
+            else 'translate("Website")'
+        )
+        parts.append(
+            f'            <div .link .custom-event url=\'{w_url}\'>" + {w_label_expr} + "</div> \\'
+        )
+    if about_cfg["showCopyright"]:
+        company_html = _escape_tis_html(about_cfg["company"])
+        slogan_line = ""
+        if about_cfg["showSlogan"] and about_cfg["slogan"]:
+            slogan_html = _escape_tis_html(about_cfg["slogan"])
+            slogan_line = f"\n            <p style='font-weight: bold'>{slogan_html}</p>\\"
+        parts.append(
+            f"\t    <div style='background: #2c8cff; color: white; padding: 1em; margin-top: 1em;'>Copyright &copy; 2026 {company_html}\\\n"
+            f'            <br />" + handler.get_license() + " \\{slogan_line}\n'
+            f"            </div>\\"
+        )
+    body = "\n".join(parts)
+    return (
+        '    function showAbout() {\n'
+        '        var name = handler.get_app_name();\n'
+        '        msgbox("custom-nocancel-nook-hasclose", translate("About") + " " + name, "<div style=\'line-height: 2em\'> \\\n'
+        f'{body}\n'
+        '        </div>", "", function(el) {\n'
+        '            if (el && el.attributes) {\n'
+        "                handler.open_url(el.attributes['url']);\n"
+        '            };\n'
+        '        }, 400, get_msgbox_width());\n'
+        '    }'
+    )
+
+
+OLD_DESKTOP_ABOUT_BLOCK = """              InkWell(
+                  onTap: () {
+                    launchUrlString('https://rustdesk.com/privacy.html');
+                  },
+                  child: Text(
+                    translate('Privacy Statement'),
+                    style: linkStyle,
+                  ).marginSymmetric(vertical: 4.0)),
+              InkWell(
+                  onTap: () {
+                    launchUrlString('https://rustdesk.com');
+                  },
+                  child: Text(
+                    translate('Website'),
+                    style: linkStyle,
+                  ).marginSymmetric(vertical: 4.0)),
+              Container(
+                decoration: const BoxDecoration(color: Color(0xFF2c8cff)),
+                padding:
+                    const EdgeInsets.symmetric(vertical: 24, horizontal: 8),
+                child: SelectionArea(
+                    child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Copyright © ${DateTime.now().toString().substring(0, 4)} Purslane Tech Pte. Ltd.\\n$license',
+                            style: const TextStyle(color: Colors.white),
+                          ),
+                          Text(
+                            translate('Slogan_tip'),
+                            style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white),
+                          )
+                        ],
+                      ),
+                    ),
+                  ],
+                )),
+              ).marginSymmetric(vertical: 4.0)"""
+
+OLD_MOBILE_VERSION_TILE = """            SettingsTile(
+                onPressed: (context) async {
+                  await launchUrl(Uri.parse(url));
+                },
+                title: Text('${translate('Version')}: $version'),
+                value: Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Text('rustdesk.com',
+                      style: TextStyle(
+                        decoration: TextDecoration.underline,
+                      )),
+                ),
+                leading: Icon(Icons.info)),"""
+
+OLD_MOBILE_PRIVACY_TILE = """            SettingsTile(
+              title: Text(translate("Privacy Statement")),
+              onPressed: (context) =>
+                  launchUrlString('https://rustdesk.com/privacy.html'),
+              leading: Icon(Icons.privacy_tip),
+            )
+"""
+
+OLD_MOBILE_SHOW_ABOUT = """void showAbout(OverlayDialogManager dialogManager) {
+  dialogManager.show((setState, close, context) {
+    return CustomAlertDialog(
+      title: Text(translate('About RustDesk')),
+      content: Wrap(direction: Axis.vertical, spacing: 12, children: [
+        Text('Version: $version'),
+        InkWell(
+            onTap: () async {
+              const url = 'https://rustdesk.com/';
+              await launchUrl(Uri.parse(url));
+            },
+            child: Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Text('rustdesk.com',
+                  style: TextStyle(
+                    decoration: TextDecoration.underline,
+                  )),
+            )),
+      ]),
+      actions: [],
+    );
+  }, clickMaskDismiss: true, backDismiss: true);
+}"""
+
+OLD_SCITER_SHOW_ABOUT = (
+    '    function showAbout() {\n'
+    '        var name = handler.get_app_name();\n'
+    '        msgbox("custom-nocancel-nook-hasclose", translate("About") + " " + name, "<div style=\'line-height: 2em\'> \\\n'
+    '            <div>Version: " + handler.get_version() + " \\\n'
+    '            <div>Fingerprint: " + handler.get_fingerprint() + " \\\n'
+    '            <div .link .custom-event url=\'https://rustdesk.com/privacy.html\'>" + translate("Privacy Statement") + "</div> \\\n'
+    '            <div .link .custom-event url=\'https://rustdesk.com\'>" + translate("Website") + "</div> \\\n'
+    "\t    <div style='background: #2c8cff; color: white; padding: 1em; margin-top: 1em;'>Copyright &copy; 2026 Purslane Tech Pte. Ltd.\\\n"
+    '            <br />" + handler.get_license() + " \\\n'
+    '            <p style=\'font-weight: bold\'>" + translate("Slogan_tip") + "</p>\\\n'
+    '            </div>\\\n'
+    '        </div>", "", function(el) {\n'
+    '            if (el && el.attributes) {\n'
+    "                handler.open_url(el.attributes['url']);\n"
+    '            };\n'
+    '        }, 400, get_msgbox_width());\n'
+    '    }'
+)
 
 # ==========================================
 # Extracted multi-line code blocks for replacement
@@ -90,7 +601,7 @@ REPLACEMENTS = {
         ('service rustdesk stop', f'service {NEW_PREFIX} stop')
     ],
     "Cargo.toml": [
-        ('Copyright © 2026 Purslane Tech Pte. Ltd.', f'Copyright © 2026 {NEW_DOMAIN}.'),
+        ('Copyright © 2026 Purslane Tech Pte. Ltd.', f'Copyright © 2026 {_escape_dq(NEW_COMPANY)}.'),
         ('ProductName = "RustDesk"', f'ProductName = "{NEW_EXE_BASE_NAME}"'),
         ('FileDescription = "RustDesk Remote Desktop"', f'FileDescription = "{NEW_EXE_BASE_NAME} Remote Desktop"'),
         ('OriginalFilename = "rustdesk.exe"', f'OriginalFilename = "{NEW_EXE_NAME}"'),
@@ -138,7 +649,14 @@ REPLACEMENTS = {
     ],
     "flutter/macos/Runner/Configs/AppInfo.xcconfig": [
         ('PRODUCT_NAME = RustDesk', f'PRODUCT_NAME = {NEW_APP_NAME}'),
-        ('PRODUCT_BUNDLE_IDENTIFIER = com.carriez.flutterHbb', f'PRODUCT_BUNDLE_IDENTIFIER = {NEW_PACKAGE_NAME}')
+        ('PRODUCT_BUNDLE_IDENTIFIER = com.carriez.flutterHbb', f'PRODUCT_BUNDLE_IDENTIFIER = {NEW_PACKAGE_NAME}'),
+        (
+            'PRODUCT_COPYRIGHT = Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved.',
+            f'PRODUCT_COPYRIGHT = Copyright © 2026 {_escape_xcconfig(NEW_COMPANY)}. All rights reserved.'
+        )
+    ],
+    "res/msi/preprocess.py": [
+        ('default="Purslane Tech Pte. Ltd.",', f'default={json.dumps(NEW_COMPANY)},')
     ],
     "flutter/macos/Runner.xcodeproj/project.pbxproj": [
         ('PRODUCT_BUNDLE_IDENTIFIER = com.carriez.rustdesk;', f'PRODUCT_BUNDLE_IDENTIFIER = {NEW_PACKAGE_NAME};')
@@ -336,22 +854,28 @@ REPLACEMENTS = {
         ('https://rustdesk.com/docs/en/client/linux/#login-screen', NEW_URL)
     ],
     "flutter/lib/desktop/pages/desktop_setting_page.dart": [
-        ('https://rustdesk.com/privacy.html', NEW_URL),
-        ('https://rustdesk.com', NEW_URL)
+        (OLD_DESKTOP_ABOUT_BLOCK, build_desktop_about_block(ABOUT_CFG)),
     ],
     "flutter/lib/desktop/pages/install_page.dart": [
-        ('https://rustdesk.com/privacy.html', NEW_URL)
+        ('https://rustdesk.com/privacy.html', NEW_PRIVACY_URL)
     ],
     "flutter/lib/desktop/widgets/tabbar_widget.dart": [
         (OLD_TAB_TEXT, NEW_TAB_TEXT)
     ],
     "flutter/lib/mobile/pages/connection_page.dart": [
-        ('https://rustdesk.com/download', NEW_URL)
+        ('https://rustdesk.com/download', NEW_WEBSITE_URL)
     ],
     "flutter/lib/mobile/pages/settings_page.dart": [
-        ('https://rustdesk.com/privacy.html', f'{NEW_URL}/privacy.html'),
-        ('https://rustdesk.com/', f'{NEW_URL}/'),
-        ("'rustdesk.com'", f"'{NEW_DOMAIN}'")
+        (OLD_MOBILE_SHOW_ABOUT, build_mobile_show_about(ABOUT_CFG)),
+        (OLD_MOBILE_VERSION_TILE, build_mobile_version_tile(ABOUT_CFG)),
+        (OLD_MOBILE_PRIVACY_TILE, build_mobile_tail_tiles(ABOUT_CFG)),
+        ("const url = 'https://rustdesk.com/';", f"const url = '{_escape_dart_sq(NEW_WEBSITE_URL)}';"),
+    ],
+    "src/ui/index.tis": [
+        (OLD_SCITER_SHOW_ABOUT, build_sciter_show_about(ABOUT_CFG)),
+        ('https://rustdesk.com/blog/id-relay-set/', NEW_WEBSITE_URL),
+        ('https://rustdesk.com/download', NEW_WEBSITE_URL),
+        ('https://rustdesk.com', NEW_WEBSITE_URL),
     ],
     "flutter/windows/CMakeLists.txt": [
         ('project(rustdesk LANGUAGES CXX)', f'project({NEW_EXE_BASE_NAME} LANGUAGES CXX)'),
@@ -362,10 +886,10 @@ REPLACEMENTS = {
         ('set(APPLICATION_ID "com.carriez.flutter_hbb")', f'set(APPLICATION_ID "{NEW_PACKAGE_NAME}")')
     ],
     "flutter/windows/runner/Runner.rc": [
-        ('"CompanyName", "Purslane Tech Pte. Ltd."', f'"CompanyName", "{NEW_DOMAIN}"'),
+        ('"CompanyName", "Purslane Tech Pte. Ltd."', f'"CompanyName", "{_escape_dq(NEW_COMPANY)}"'),
         ('"FileDescription", "RustDesk Remote Desktop"', f'"FileDescription", "{NEW_EXE_BASE_NAME} Remote Desktop"'),
         ('"InternalName", "rustdesk"', f'"InternalName", "{NEW_EXE_BASE_NAME}"'),
-        ('"LegalCopyright", "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved."', f'"LegalCopyright", "Copyright © 2026 {NEW_DOMAIN}. All rights reserved."'),
+        ('"LegalCopyright", "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved."', f'"LegalCopyright", "Copyright © 2026 {_escape_dq(NEW_COMPANY)}. All rights reserved."'),
         ('"OriginalFilename", "rustdesk.exe"', f'"OriginalFilename", "{NEW_EXE_NAME}"'),
         ('"ProductName", "RustDesk"', f'"ProductName", "{NEW_EXE_BASE_NAME}"')
     ],
@@ -381,7 +905,7 @@ REPLACEMENTS = {
         ('"https://api.rustdesk.com/version/latest"', f'"{NEW_URL}/version/latest"')
     ],
     "libs/portable/Cargo.toml": [
-        ('Copyright © 2026 Purslane Tech Pte. Ltd.', f'Copyright © 2026 {NEW_DOMAIN}.'),
+        ('Copyright © 2026 Purslane Tech Pte. Ltd.', f'Copyright © 2026 {_escape_dq(NEW_COMPANY)}.'),
         ('ProductName = "RustDesk"', f'ProductName = "{NEW_EXE_BASE_NAME}"'),
         ('OriginalFilename = "rustdesk.exe"', f'OriginalFilename = "{NEW_EXE_NAME}"'),
         ('FileDescription = "RustDesk Remote Desktop"', f'FileDescription = "{NEW_EXE_BASE_NAME} Remote Desktop"')
