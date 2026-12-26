@@ -1,0 +1,274 @@
+name: Build & Publish Web Client Assets
+
+on:
+  push:
+    branches:
+      - feat-webtransport-client-engine
+    paths:
+      - 'flutter/**'
+      - 'libs/hbb_common/**'
+      - 'src/lang/**'
+      - 'src/client.rs'
+      - 'Cargo.toml'
+      - '.github/workflows/build-web-client.yml'
+      - '.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff'
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 'Branch or tag to build Web Client from'
+        required: false
+        default: 'feat-webtransport-client-engine'
+        type: string
+      release_tag:
+        description: 'Target GitHub Release tag for web-client.tar.gz'
+        required: false
+        default: 'web-client-assets'
+        type: string
+      deps_tag:
+        description: 'GitHub Release tag hosting web-client-deps.tar.gz'
+        required: false
+        default: 'web-client-deps'
+        type: string
+
+concurrency:
+  group: build-web-client-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  FLUTTER_VERSION: '3.24.5'
+
+jobs:
+  build-and-publish-web:
+    name: Build Flutter Web Client (/web/) & Publish Release Asset
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout LatestDesk Web Client branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.source_ref || 'feat-webtransport-client-engine') || github.sha }}
+
+      - name: Install protobuf compiler (protoc)
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends protobuf-compiler
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: 'flutter/web/js/package-lock.json'
+
+      - name: Set up Flutter ${{ env.FLUTTER_VERSION }}
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Apply Flutter 3.24.5 dropdown filter patch (idempotent)
+        shell: bash
+        run: |
+          set -euo pipefail
+          FLUTTER_ROOT="$(dirname "$(dirname "$(which flutter)")")"
+          PATCH_FILE="${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          if [ -f "${PATCH_FILE}" ]; then
+            if git -C "${FLUTTER_ROOT}" apply --reverse --check "${PATCH_FILE}" 2>/dev/null; then
+              echo "Flutter dropdown patch already applied."
+            else
+              git -C "${FLUTTER_ROOT}" apply "${PATCH_FILE}"
+              echo "Applied Flutter dropdown patch."
+            fi
+          fi
+
+      - name: Download Web Client runtime deps (ogvjs, yuv-canvas, libopus, icons)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEPS_TAG: ${{ inputs.deps_tag || 'web-client-deps' }}
+        run: |
+          set -euo pipefail
+          TMP_DEPS="$(mktemp -d)"
+          trap 'rm -rf "${TMP_DEPS}"' EXIT
+
+          gh release download "${DEPS_TAG}" \
+            --repo "${{ github.repository }}" \
+            --dir "${TMP_DEPS}" \
+            --pattern "web-client-deps.tar.gz" \
+            --pattern "web-client-deps.tar.gz.sha256"
+
+          (cd "${TMP_DEPS}" && sha256sum -c web-client-deps.tar.gz.sha256)
+
+          python3 - "${TMP_DEPS}/web-client-deps.tar.gz" <<'PY'
+          import sys, tarfile
+          with tarfile.open(sys.argv[1], "r:gz") as tf:
+              for m in tf.getmembers():
+                  if m.name.startswith("/") or ".." in m.name.split("/"):
+                      print(f"::error::Unsafe archive entry in web-client-deps.tar.gz: {m.name}")
+                      sys.exit(1)
+          print("web-client-deps.tar.gz path check passed.")
+          PY
+
+          tar -xzf "${TMP_DEPS}/web-client-deps.tar.gz" -C flutter/web
+          test -f flutter/web/ogvjs-1.8.6/ogv.js
+          test -f flutter/web/yuv-canvas-1.2.6.js
+          test -f flutter/web/libopus.js
+          test -f flutter/web/libopus.wasm
+          test -f flutter/web/icons/Icon-192.png
+
+      - name: Build Web Client JS transport/codec bundle (Vite + Protobuf + TS)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd flutter/web/js
+          npm ci
+          python3 ./gen_js_from_hbb.py > src/gen_js_from_hbb.ts
+
+          PROTOS_DIR="$(realpath ../../../libs/hbb_common/protos)"
+          protoc \
+            --ts_proto_opt=esModuleInterop=true \
+            --ts_proto_opt=snakeToCamel=false \
+            --plugin=./node_modules/.bin/protoc-gen-ts_proto \
+            -I "${PROTOS_DIR}" \
+            --ts_proto_out=./src/ \
+            rendezvous.proto
+          protoc \
+            --ts_proto_opt=esModuleInterop=true \
+            --ts_proto_opt=snakeToCamel=false \
+            --plugin=./node_modules/.bin/protoc-gen-ts_proto \
+            -I "${PROTOS_DIR}" \
+            --ts_proto_out=./src/ \
+            message.proto
+
+          npx tsc --noEmit
+          npx vite build
+          test -f dist/index.js
+
+      - name: Build Flutter Web Client (--base-href /web/)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd flutter
+          flutter pub get
+          flutter build web --release --base-href "/web/" --web-renderer canvaskit
+
+      - name: Sanitize, verify, and package web-client.tar.gz
+        id: pkg
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_SHA="$(git rev-parse --short HEAD)"
+          BUILD_FULL_SHA="$(git rev-parse HEAD)"
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          STAGE_DIR="$(mktemp -d)"
+          trap 'rm -rf "${STAGE_DIR}"' EXIT
+          mkdir -p "${STAGE_DIR}/web"
+          cp -a flutter/build/web/. "${STAGE_DIR}/web/"
+
+          # Strip non-runtime build sources and unused artifacts copied from flutter/web/
+          rm -rf "${STAGE_DIR}/web/js/node_modules" "${STAGE_DIR}/web/js/src"
+          rm -f \
+            "${STAGE_DIR}/web/js/package.json" \
+            "${STAGE_DIR}/web/js/package-lock.json" \
+            "${STAGE_DIR}/web/js/yarn.lock" \
+            "${STAGE_DIR}/web/js/tsconfig.json" \
+            "${STAGE_DIR}/web/js/vite.config.js" \
+            "${STAGE_DIR}/web/js/gen_js_from_hbb.py" \
+            "${STAGE_DIR}/web/js/ts_proto.py" \
+            "${STAGE_DIR}/web/js/index.html" \
+            "${STAGE_DIR}/web/js/.gitignore" \
+            "${STAGE_DIR}/web/js/.gitattributes" \
+            "${STAGE_DIR}/web/js/.yarnrc.yml" \
+            "${STAGE_DIR}/web/.gitignore" \
+            "${STAGE_DIR}/web/yarn.lock" \
+            "${STAGE_DIR}/web/README.md" \
+            "${STAGE_DIR}/web/index.js"
+          find "${STAGE_DIR}/web" -type f -name '*.map' -delete
+
+          # Mandatory runtime asset assertions
+          test -f "${STAGE_DIR}/web/index.html"
+          grep -q '<base href="/web/">' "${STAGE_DIR}/web/index.html"
+          grep -q '{{CUSTOM_CONFIG}}' "${STAGE_DIR}/web/index.html"
+          test -f "${STAGE_DIR}/web/main.dart.js"
+          test -f "${STAGE_DIR}/web/js/dist/index.js"
+          test -f "${STAGE_DIR}/web/ogvjs-1.8.6/ogv.js"
+          test -f "${STAGE_DIR}/web/yuv-canvas-1.2.6.js"
+          test -f "${STAGE_DIR}/web/libopus.js"
+          test -f "${STAGE_DIR}/web/libopus.wasm"
+          test -f "${STAGE_DIR}/web/yuv.js"
+          test -f "${STAGE_DIR}/web/yuv.wasm"
+          test -f "${STAGE_DIR}/web/icons/Icon-192.png"
+          test -d "${STAGE_DIR}/web/canvaskit"
+
+          cat > "${STAGE_DIR}/web/build-info.json" <<EOF
+          {
+            "commit": "${BUILD_FULL_SHA}",
+            "short_commit": "${BUILD_SHA}",
+            "built_at": "${BUILD_TIME}",
+            "flutter_version": "${FLUTTER_VERSION}"
+          }
+          EOF
+
+          tar -czf web-client.tar.gz -C "${STAGE_DIR}" web
+          sha256sum web-client.tar.gz > web-client.tar.gz.sha256
+
+          SIZE_HUMAN="$(du -h web-client.tar.gz | awk '{print $1}')"
+          SHA_VAL="$(awk '{print $1}' web-client.tar.gz.sha256)"
+          echo "Packaged web-client.tar.gz (${SIZE_HUMAN}, sha256=${SHA_VAL})"
+          echo "build_sha=${BUILD_SHA}" >> "$GITHUB_OUTPUT"
+          echo "build_full_sha=${BUILD_FULL_SHA}" >> "$GITHUB_OUTPUT"
+          echo "build_time=${BUILD_TIME}" >> "$GITHUB_OUTPUT"
+          echo "size_human=${SIZE_HUMAN}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA_VAL}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish web-client.tar.gz to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag || 'web-client-assets' }}
+        run: |
+          set -euo pipefail
+          NOTES="Automated Flutter Web Client static bundle (\`/web/\`) consumed by LandServer Docker image builds.
+
+          - **Source Commit**: \`${{ steps.pkg.outputs.build_sha }}\` (\`${{ steps.pkg.outputs.build_full_sha }}\`)
+          - **Built At (UTC)**: \`${{ steps.pkg.outputs.build_time }}\`
+          - **Flutter SDK**: \`${{ env.FLUTTER_VERSION }}\`
+          - **Archive Size**: \`${{ steps.pkg.outputs.size_human }}\`
+          - **SHA-256**: \`${{ steps.pkg.outputs.sha256 }}\`"
+
+          if gh release view "${RELEASE_TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" \
+              web-client.tar.gz \
+              web-client.tar.gz.sha256 \
+              --repo "${{ github.repository }}" \
+              --clobber
+            gh release edit "${RELEASE_TAG}" \
+              --repo "${{ github.repository }}" \
+              --title "Web Client Static Assets" \
+              --notes "${NOTES}"
+          else
+            gh release create "${RELEASE_TAG}" \
+              web-client.tar.gz \
+              web-client.tar.gz.sha256 \
+              --repo "${{ github.repository }}" \
+              --title "Web Client Static Assets" \
+              --notes "${NOTES}" \
+              --prerelease \
+              --target "${{ steps.pkg.outputs.build_full_sha }}"
+          fi
+
+      - name: Print build summary
+        run: |
+          {
+            echo "### Web Client Static Assets Published"
+            echo ""
+            echo "- **Release**: \`${{ github.repository }}@${{ inputs.release_tag || 'web-client-assets' }}\`"
+            echo "- **Commit**: \`${{ steps.pkg.outputs.build_sha }}\`"
+            echo "- **Size**: \`${{ steps.pkg.outputs.size_human }}\`"
+            echo "- **SHA-256**: \`${{ steps.pkg.outputs.sha256 }}\`"
+            echo ""
+            echo "Trigger **Build & Publish All-in-One Docker Image (GHCR)** in \`Landsever\` to bundle this Web Client into \`/app/static/web/\`."
+          } >> "$GITHUB_STEP_SUMMARY"
