@@ -51,10 +51,10 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.source_ref || 'feat-webtransport-client-engine') || github.sha }}
 
-      - name: Install protobuf compiler (protoc)
+      - name: Install build tools (protoc, python3-venv)
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y --no-install-recommends protobuf-compiler
+          sudo apt-get install -y --no-install-recommends protobuf-compiler python3-venv
 
       - name: Set up Node.js 20
         uses: actions/setup-node@v4
@@ -147,6 +147,19 @@ jobs:
           npx vite build
           test -f dist/index.js
 
+      - name: Subset CJK font for fast offline Web Client load (17 MB -> ~2.3 MB)
+        shell: bash
+        run: |
+          set -euo pipefail
+          FONT_VENV="$(mktemp -d)"
+          trap 'rm -rf "${FONT_VENV}"' EXIT
+          python3 -m venv "${FONT_VENV}"
+          "${FONT_VENV}/bin/pip" install --quiet --no-cache-dir fonttools
+          "${FONT_VENV}/bin/python" flutter/web/subset_cjk_font.py \
+            --input flutter/assets/NotoSansSC-Regular.ttf \
+            --output flutter/assets/NotoSansSC-Regular.ttf \
+            --repo-root .
+
       - name: Build Flutter Web Client (--base-href /web/)
         shell: bash
         run: |
@@ -186,7 +199,8 @@ jobs:
             "${STAGE_DIR}/web/.gitignore" \
             "${STAGE_DIR}/web/yarn.lock" \
             "${STAGE_DIR}/web/README.md" \
-            "${STAGE_DIR}/web/index.js"
+            "${STAGE_DIR}/web/index.js" \
+            "${STAGE_DIR}/web/subset_cjk_font.py"
           find "${STAGE_DIR}/web" -type f -name '*.map' -delete
 
           # Mandatory runtime asset assertions
@@ -203,6 +217,12 @@ jobs:
           test -f "${STAGE_DIR}/web/yuv.wasm"
           test -f "${STAGE_DIR}/web/icons/Icon-192.png"
           test -d "${STAGE_DIR}/web/canvaskit"
+          test -f "${STAGE_DIR}/web/assets/assets/NotoSansSC-Regular.ttf"
+          test -f "${STAGE_DIR}/web/assets/FontManifest.json"
+          grep -q '"Roboto"' "${STAGE_DIR}/web/assets/FontManifest.json"
+          FONT_BYTES="$(stat -c%s "${STAGE_DIR}/web/assets/assets/NotoSansSC-Regular.ttf")"
+          echo "Verified subsetted NotoSansSC-Regular.ttf size: ${FONT_BYTES} bytes"
+          test "${FONT_BYTES}" -lt 5242880
 
           cat > "${STAGE_DIR}/web/build-info.json" <<EOF
           {

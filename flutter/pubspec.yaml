@@ -157,6 +157,12 @@ flutter:
     - family: NotoSansSC
       fonts:
         - asset: assets/NotoSansSC-Regular.ttf
+    # Register Roboto locally using the same CJK-capable font so Flutter Web CanvasKit
+    # never stalls on external fonts.gstatic.com Roboto/CJK fallback downloads in intranet
+    # environments and renders menus with zero tofu boxes from Frame 1.
+    - family: Roboto
+      fonts:
+        - asset: assets/NotoSansSC-Regular.ttf
     - family: GestureIcons
       fonts:
         - asset: assets/gestures.ttf
