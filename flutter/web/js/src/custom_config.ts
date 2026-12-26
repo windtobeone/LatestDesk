@@ -151,8 +151,12 @@ export function getAppName(): string {
   return "捷连";
 }
 
+function normalizeBareHost(hostname: string): string {
+  return hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+}
+
 export function isIpOrLocalhost(hostname: string): boolean {
-  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const h = normalizeBareHost(hostname);
   if (!h || h === "localhost") return true;
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return true;
   if (h.includes(":")) return true; // IPv6 literal
@@ -194,7 +198,7 @@ export function resolveApiServer(): string {
     const rsv = getEffectiveOption("custom-rendezvous-server");
     if (rsv) {
       const { host, port } = splitHostAndPort(rsv.replace(/^(https?|wss?):\/\//i, ""));
-      if (host && host.toLowerCase() !== window.location.hostname.toLowerCase()) {
+      if (host && normalizeBareHost(host) !== normalizeBareHost(window.location.hostname)) {
         const proto = window.location.protocol === "https:" ? "https:" : "http:";
         if (!isIpOrLocalhost(host)) {
           return `${proto}//${host}`;
@@ -218,11 +222,17 @@ export function getDefaultRendezvousHost(): string {
 }
 
 /**
- * Resolves WebSocket URI following Official V2 `Ye()` rules:
+ * Resolves WebSocket URI following Official V2 `Ye()` rules + HTTPS reverse-proxy awareness:
  * - Preserves explicit `ws://` or `wss://`
  * - Scheme strictly follows `window.location.protocol` (`https:` -> `wss://`, `http:` -> `ws://`)
- * - Domain names (e.g. `console.example.com`) route via `/ws/id` (signaling) and `/ws/relay` (relay)
- * - IPv4 / IPv6 / `localhost` route via explicit port (`port + 2` for signaling, `port + (relayPortOffset || 3)` for relay)
+ * - Over HTTPS (reverse proxy such as Nginx/Caddy on :443 or custom port like :21443/:21456):
+ *   - Same-host targets (domain, IPv4, or IPv6) and default IP relays route through
+ *     `wss://${window.location.host}/ws/id` and `wss://${window.location.host}/ws/relay`
+ *     because hbbs:21118 / hbbr:21119 speak plaintext ws:// without native TLS.
+ *   - Different domain targets route through `wss://${host}/ws/id` and `wss://${host}/ws/relay`.
+ * - Over HTTP:
+ *   - Domain names route via `ws://${host}/ws/id` and `ws://${host}/ws/relay`
+ *   - IPv4 / IPv6 / `localhost` route via explicit port (`port + 2` for signaling, `port + (relayPortOffset || 3)` for relay)
  */
 export function resolveWsUrl(
   rawHost: string,
@@ -235,27 +245,40 @@ export function resolveWsUrl(
   }
   const isHttps = typeof window !== "undefined" && window.location?.protocol === "https:";
   const scheme = isHttps ? "wss://" : "ws://";
+  const wsPath = isRelay ? "/ws/relay" : "/ws/id";
+
+  const pageHostname = typeof window !== "undefined" ? (window.location?.hostname || "") : "";
+  const pageHost = typeof window !== "undefined" ? (window.location?.host || pageHostname) : "";
 
   const stripped = trimmed.replace(/^https?:\/\//i, "");
-  let { host, port } = splitHostAndPort(stripped || getDefaultRendezvousHost());
+  const { host, port } = splitHostAndPort(stripped || getDefaultRendezvousHost());
 
-  // When served over HTTPS on a domain behind Nginx, an IP literal returned in rr.relay_server
-  // cannot match the domain TLS cert; route through the current page domain's `/ws/relay` instead.
-  if (
-    isRelay &&
-    isHttps &&
-    typeof window !== "undefined" &&
-    window.location?.hostname &&
-    !isIpOrLocalhost(window.location.hostname) &&
-    isIpOrLocalhost(host) &&
-    !getEffectiveOption("relay-server")
-  ) {
-    host = window.location.hostname;
-    port = undefined;
+  if (isHttps && pageHost) {
+    const samePageHost =
+      Boolean(pageHostname) && normalizeBareHost(host) === normalizeBareHost(pageHostname);
+    const hasLocalCustomServer =
+      typeof localStorage !== "undefined" &&
+      Boolean(
+        (
+          localStorage.getItem(isRelay ? "relay-server" : "custom-rendezvous-server") ||
+          localStorage.getItem(isRelay ? "relay_server" : "custom_rendezvous_server") ||
+          ""
+        ).trim()
+      );
+
+    // Same host (domain or IP, preserving custom HTTPS port like :21443/:21456),
+    // or IP target not explicitly overridden to an external host (e.g. multi-NIC LAN relay/PUBLIC_HOST)
+    if (samePageHost || (isIpOrLocalhost(host) && !hasLocalCustomServer)) {
+      return `wss://${pageHost}${wsPath}`;
+    }
+
+    if (!isIpOrLocalhost(host)) {
+      return `wss://${host}${wsPath}`;
+    }
   }
 
   if (!isIpOrLocalhost(host)) {
-    return `${scheme}${host}${isRelay ? "/ws/relay" : "/ws/id"}`;
+    return `${scheme}${host}${wsPath}`;
   }
 
   const basePort = port ?? DEFAULT_RENDEZVOUS_PORT;
