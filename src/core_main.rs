@@ -719,6 +719,15 @@ pub fn core_main() -> Option<CoreMainAction> {
             // call connection manager to establish connections
             // meanwhile, return true to call flutter window to show control panel
             crate::ui_interface::start_option_status_sync();
+        } else if args[0] == "--cm-no-ui" {
+            // Headless connection manager for silent incoming / hide-cm mode:
+            // serves `_cm` IPC (file transfer, clipboard, etc.) with zero UI window.
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                crate::ui_interface::start_option_status_sync();
+                crate::ui_cm_interface::start_cm_no_ui();
+            }
+            return None;
         } else if args[0] == "--whiteboard" {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {

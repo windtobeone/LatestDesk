@@ -878,6 +878,43 @@ pub async fn start_ipc<T: InvokeUiCM>(cm: ConnectionManager<T>) {
     quit_cm();
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[derive(Clone, Default)]
+struct HeadlessCmHandler;
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl InvokeUiCM for HeadlessCmHandler {
+    fn add_connection(&self, _client: &Client) {}
+
+    fn remove_connection(&self, id: i32, close: bool) {
+        if !close {
+            // No UI exists to manually dismiss a disconnected tab, so purge the stale entry.
+            CLIENTS.write().unwrap().remove(&id);
+        }
+    }
+
+    fn new_message(&self, _id: i32, _text: String) {}
+    fn change_theme(&self, _dark: String) {}
+    fn change_language(&self) {}
+    fn show_elevation(&self, _show: bool) {}
+    fn update_voice_call_state(&self, _client: &Client) {}
+    fn file_transfer_log(&self, _action: &str, _log: &str) {}
+}
+
+/// Runs the `_cm` IPC server (file transfer, clipboard, session tracking) without creating
+/// any Flutter/Sciter UI window. Used when `hide-cm=Y`, `silent-incoming=Y`, or
+/// `hide-cm-notification=Y` spawns the helper with `--cm-no-ui`.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn start_cm_no_ui() {
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(crate::ipc::start_pa);
+
+    let cm = ConnectionManager {
+        ui_handler: HeadlessCmHandler,
+    };
+    start_ipc(cm);
+}
+
 #[cfg(target_os = "android")]
 #[tokio::main(flavor = "current_thread")]
 pub async fn start_listen<T: InvokeUiCM>(
@@ -1821,6 +1858,11 @@ pub fn quit_cm() {
     // in case of std::process::exit not work
     log::info!("quit cm");
     CLIENTS.write().unwrap().clear();
+    // In headless `--cm-no-ui` mode, no GUI event loop (NSApp/GTK/Flutter) is running,
+    // so exit directly across Windows, macOS, and Linux.
+    if std::env::args().nth(1).as_deref() == Some("--cm-no-ui") {
+        std::process::exit(0);
+    }
     // `quit_gui()` ends the process on Windows and macOS, but on Linux it calls
     // `gtk_main_quit()`, which has no effect in the Flutter connection manager:
     // `flutter/linux/main.cc` runs `g_application_run()` (GtkApplication), so
