@@ -4203,6 +4203,14 @@ impl Connection<'_> {
                                 && current_process_sid != sid
                                 && sessions.iter().any(|e| e.sid == sid)
                             {
+                                let mut misc = Misc::new();
+                                misc.set_close_reason(
+                                    crate::server::SESSION_SWITCHING_CLOSE_REASON.to_owned(),
+                                );
+                                let mut msg = Message::new();
+                                msg.set_misc(misc);
+                                self.send(msg).await;
+                                sleep(0.05).await;
                                 std::thread::spawn(move || {
                                     let _ = ipc::connect_to_user_session(Some(sid));
                                 });

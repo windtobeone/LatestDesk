@@ -532,6 +532,7 @@ pub enum Data {
     #[cfg(target_os = "windows")]
     FileTransferEnabledState(Option<bool>),
     CheckPrivateUpdate,
+    SessionSwitching,
     /// CM -> server: the connection manager's WINDOW went away, which is not the same event
     /// as the operator disconnecting a peer. Linux only, and deliberately: there a session
     /// logout closes every window, and the close arrives at the CM indistinguishable from a
@@ -893,6 +894,20 @@ async fn handle(data: Data, stream: &mut Connection) {
         Data::MouseMoveTime(_) => {
             let t = crate::server::MOUSE_MOVE_TIME.load(Ordering::SeqCst);
             allow_err!(stream.send(&Data::MouseMoveTime(t)).await);
+        }
+        Data::SessionSwitching => {
+            log::info!("Receive session switching close message");
+            if EXIT_RECV_CLOSE.load(Ordering::SeqCst) {
+                if is_server() {
+                    crate::server::notify_session_switching();
+                    #[cfg(not(target_os = "android"))]
+                    crate::server::input_service::fix_key_down_timeout_at_exit();
+                    let _ = privacy_mode::turn_off_privacy(0, Some(PrivacyModeState::OffByPeer));
+                    // Brief flush window so CloseReason reaches controllers before TCP closes.
+                    hbb_common::sleep(0.2).await;
+                }
+                std::process::exit(-1);
+            }
         }
         Data::Close => {
             log::info!("Receive close message");

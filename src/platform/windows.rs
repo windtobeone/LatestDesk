@@ -712,7 +712,9 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                 // https://github.com/rustdesk/rustdesk/discussions/10039
                 let count = ipc::get_port_forward_session_count(1000).await.unwrap_or(0);
                 if count == 0 {
-                    h_process = launch_server(session_id, true).await.unwrap_or(NULL);
+                    h_process = launch_server_for_session_switch(session_id)
+                        .await
+                        .unwrap_or(NULL);
                 }
             }
         }
@@ -749,8 +751,9 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                                         );
                                         session_id = usid;
                                         stored_usid = Some(session_id);
-                                        h_process =
-                                            launch_server(session_id, true).await.unwrap_or(NULL);
+                                        h_process = launch_server_for_session_switch(session_id)
+                                            .await
+                                            .unwrap_or(NULL);
                                     }
                                 }
                             }
@@ -773,7 +776,7 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                         session_id = tmp;
                         let count = ipc::get_port_forward_session_count(1000).await.unwrap_or(0);
                         if count == 0 {
-                            send_close_async("").await.ok();
+                            send_session_switching_close_async("").await.ok();
                             close_sent = true;
                         }
                     }
@@ -930,6 +933,25 @@ pub fn run_exe_in_session(
 #[tokio::main(flavor = "current_thread")]
 async fn send_close(postfix: &str) -> ResultType<()> {
     send_close_async(postfix).await
+}
+
+async fn launch_server_for_session_switch(session_id: DWORD) -> ResultType<HANDLE> {
+    send_session_switching_close_async("").await.ok();
+    launch_server(session_id, false).await
+}
+
+async fn send_session_switching_close_async(postfix: &str) -> ResultType<()> {
+    match ipc::connect(1000, postfix).await {
+        Ok(mut conn) => {
+            if conn.send(&ipc::Data::SessionSwitching).await.is_err() {
+                conn.send(&ipc::Data::Close).await?;
+            }
+        }
+        Err(e) => return Err(e),
+    }
+    // Wait briefly so the old --server flushes CloseReason and exits cleanly
+    sleep(0.25).await;
+    Ok(())
 }
 
 async fn send_close_async(postfix: &str) -> ResultType<()> {

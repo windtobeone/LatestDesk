@@ -312,7 +312,10 @@ impl<T: InvokeUiSession> Remote<T> {
                                     }
                                 }
                             } else {
-                                if self.handler.is_restarting_remote_device() {
+                                if self.handler.is_session_switching() {
+                                    log::info!("Windows session switching, reconnecting seamlessly");
+                                    self.handler.msgbox("restarting", "Connecting...", "Connection in progress. Please wait.", "");
+                                } else if self.handler.is_restarting_remote_device() {
                                     log::info!("Restart remote device");
                                     self.handler.msgbox("restarting", "Restarting remote device", "Connection in progress. Please wait.", "");
                                 } else {
@@ -2377,7 +2380,17 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::CloseReason(c)) => {
                         log::info!("Received CloseReason from the controlled side: {c:?}");
                         self.sent_close_reason = true; // The controlled end will close, no need to send close reason
-                        self.handler.msgbox("error", "Connection Error", &c, "");
+                        if c == crate::server::SESSION_SWITCHING_CLOSE_REASON {
+                            self.handler.mark_session_switching();
+                            self.handler.msgbox(
+                                "restarting",
+                                "Connecting...",
+                                "Connection in progress. Please wait.",
+                                "",
+                            );
+                        } else {
+                            self.handler.msgbox("error", "Connection Error", &c, "");
+                        }
                         return false;
                     }
                     Some(misc::Union::BackNotification(notification)) => {

@@ -662,6 +662,14 @@ impl<T: InvokeUiSession> Session<T> {
         self.lc.read().unwrap().is_restarting_remote_device()
     }
 
+    pub fn mark_session_switching(&self) {
+        self.lc.write().unwrap().mark_session_switching();
+    }
+
+    pub fn is_session_switching(&self) -> bool {
+        self.lc.read().unwrap().is_session_switching()
+    }
+
     #[inline]
     pub fn peer_platform(&self) -> String {
         self.lc.read().unwrap().info.platform.clone()
@@ -1628,13 +1636,26 @@ impl<T: InvokeUiSession> Session<T> {
 
     pub fn send_selected_session_id(&self, sid: String) {
         if let Ok(sid) = sid.parse::<u32>() {
-            self.lc.write().unwrap().selected_windows_session_id = Some(sid);
+            let pi = self.lc.read().unwrap().peer_info.clone();
+            let switching_to_other_session = pi
+                .as_ref()
+                .map(|p| p.windows_sessions.current_sid != sid)
+                .unwrap_or(false);
+            {
+                let mut lc = self.lc.write().unwrap();
+                lc.selected_windows_session_id = Some(sid);
+                if switching_to_other_session {
+                    // Arm short reconnect grace window so the expected disconnect during
+                    // Windows session switch auto-reconnects seamlessly (including against
+                    // older controlled peers that drop TCP without CloseReason).
+                    lc.mark_session_switching();
+                }
+            }
             let mut misc = Misc::new();
             misc.set_selected_sid(sid);
             let mut msg = Message::new();
             msg.set_misc(misc);
             self.send(Data::Message(msg));
-            let pi = self.lc.read().unwrap().peer_info.clone();
             if let Some(pi) = pi {
                 if pi.windows_sessions.current_sid == sid {
                     if self.is_file_transfer() {

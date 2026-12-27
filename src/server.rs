@@ -100,6 +100,12 @@ const CONFIG_SYNC_INTERVAL_SECS: f32 = 0.3;
 // 0.3s backoff + up to 1s connect timeout + up to 1s response timeout.
 const CONFIG_SYNC_INITIAL_WAIT_SECS: u64 = 3;
 
+/// Well-known `CloseReason` payload sent by Windows `--server` before exiting
+/// during a Windows session switch (RDP selection, Console unlock takeover, or
+/// Fast User Switching). Updated controllers auto-reconnect silently on receipt;
+/// legacy controllers display this human-readable notice instead of a raw 10054 reset.
+pub const SESSION_SWITCHING_CLOSE_REASON: &str = "Switching Windows session, reconnecting...";
+
 lazy_static::lazy_static! {
     pub static ref CHILD_PROCESS: Childs = Default::default();
     // A client server used to provide local services(audio, video, clipboard, etc.)
@@ -110,6 +116,25 @@ lazy_static::lazy_static! {
     // Now we use this [`CLIENT_SERVER`] to do following operations:
     // - record local audio, and send to remote
     pub static ref CLIENT_SERVER: ServerPtr = new();
+    static ref ACTIVE_SERVER: RwLock<Option<ServerPtrWeak>> = RwLock::new(None);
+}
+
+pub fn register_active_server(server: &ServerPtr) {
+    if let Ok(mut guard) = ACTIVE_SERVER.write() {
+        *guard = Some(Arc::downgrade(server));
+    }
+}
+
+pub fn notify_session_switching() {
+    let server_opt = ACTIVE_SERVER
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(|w| w.upgrade()));
+    if let Some(server) = server_opt {
+        if let Ok(mut guard) = server.write() {
+            guard.notify_close_reason(SESSION_SWITCHING_CLOSE_REASON);
+        }
+    }
 }
 
 pub struct Server {
@@ -558,6 +583,17 @@ impl Server {
         for c in conn_inners {
             let mut misc = Misc::new();
             misc.set_stop_service(true);
+            let mut msg = Message::new();
+            msg.set_misc(misc);
+            c.send(Arc::new(msg));
+        }
+    }
+
+    pub fn notify_close_reason(&mut self, reason: &str) {
+        let conn_inners: Vec<_> = self.connections.values_mut().collect();
+        for c in conn_inners {
+            let mut misc = Misc::new();
+            misc.set_close_reason(reason.to_owned());
             let mut msg = Message::new();
             msg.set_misc(misc);
             c.send(Arc::new(msg));

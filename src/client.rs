@@ -115,6 +115,8 @@ pub const MILLI1: Duration = Duration::from_millis(1);
 pub const SEC30: Duration = Duration::from_secs(30);
 // Empirical restart reconnect grace window.
 const RESTART_REMOTE_DEVICE_GRACE: Duration = Duration::from_secs(5 * 60);
+// Short grace window for Windows session switch reconnects (RDP <-> Console / Fast User Switching).
+const SESSION_SWITCHING_GRACE: Duration = Duration::from_secs(15);
 pub const VIDEO_QUEUE_SIZE: usize = 120;
 const MAX_DECODE_FAIL_COUNTER: usize = 3;
 
@@ -3087,6 +3089,8 @@ pub struct LoginConfigHandler {
     // Start time of the restart grace window. On Windows the peer may briefly
     // reconnect before the real reboot disconnect.
     restart_remote_device_at: Option<Instant>,
+    // Start time of a Windows session-switch reconnect grace window (15s).
+    session_switching_at: Option<Instant>,
     pub force_relay: bool,
     // force_relay minus the WebSocket transport. ws forces relay for classic punching but says
     // nothing about ICE, so every WebRTC decision keys off this: policy means Relay-only ICE,
@@ -4164,6 +4168,16 @@ impl LoginConfigHandler {
         self.restart_remote_device_at = None;
     }
 
+    pub fn mark_session_switching(&mut self) {
+        self.session_switching_at = Some(Instant::now());
+    }
+
+    pub fn is_session_switching(&self) -> bool {
+        self.session_switching_at
+            .map(|started_at| started_at.elapsed() < SESSION_SWITCHING_GRACE)
+            .unwrap_or(false)
+    }
+
     pub fn is_restarting_remote_device(&self) -> bool {
         if !self.restarting_remote_device {
             return false;
@@ -5223,15 +5237,28 @@ pub trait Interface: Send + Clone + 'static + Sized {
         let title = "Connection Error";
         let text = err.to_string();
         let lch = self.get_lch();
-        let (is_restarting, direct, received) = {
+        let (is_restarting, is_switching, direct, received) = {
             let lc = lch.read().unwrap();
-            (lc.is_restarting_remote_device(), lc.direct, lc.received)
+            (
+                lc.is_restarting_remote_device(),
+                lc.is_session_switching(),
+                lc.direct,
+                lc.received,
+            )
         };
-        if is_restarting {
-            log::info!("Restart remote device, suppress connection error: {err}");
+        if is_restarting || is_switching {
+            log::info!(
+                "Suppress connection error during {}: {err}",
+                if is_switching { "Windows session switch" } else { "remote device restart" }
+            );
             // Flutter treats this as a reconnect control event. The text is kept
             // for legacy UI and existing translation reuse.
-            self.msgbox("restarting", "Restarting remote device", "Connection in progress. Please wait.", "");
+            let msg_title = if is_switching {
+                "Connecting..."
+            } else {
+                "Restarting remote device"
+            };
+            self.msgbox("restarting", msg_title, "Connection in progress. Please wait.", "");
             return;
         }
 
