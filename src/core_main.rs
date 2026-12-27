@@ -262,7 +262,17 @@ pub fn core_main() -> Option<CoreMainAction> {
                     return None;
                 }
 
-                let text = match crate::platform::prepare_custom_client_update() {
+                let silent = args.iter().skip(1).any(|a| a == "--silent")
+                    || crate::common::is_silent_update_mode();
+
+                let prep_res = if crate::is_custom_client() {
+                    // Compile-time embedded custom clients already carry signed config inside the EXE.
+                    Ok(true)
+                } else {
+                    crate::platform::prepare_custom_client_update()
+                };
+
+                let text = match prep_res {
                     Err(e) => {
                         log::error!("Error preparing custom client update: {}", e);
                         "Update failed!".to_string()
@@ -276,13 +286,23 @@ pub fn core_main() -> Option<CoreMainAction> {
                         }
                     },
                 };
-                Toast::new(Toast::POWERSHELL_APP_ID)
-                    .title(&config::APP_NAME.read().unwrap())
-                    .text1(&translate(text))
-                    .sound(Some(Sound::Default))
-                    .duration(Duration::Short)
-                    .show()
-                    .ok();
+                if !silent {
+                    Toast::new(Toast::POWERSHELL_APP_ID)
+                        .title(&config::APP_NAME.read().unwrap())
+                        .text1(&translate(text))
+                        .sound(Some(Sound::Default))
+                        .duration(Duration::Short)
+                        .show()
+                        .ok();
+                } else {
+                    log::info!("[private-update] silent --update finished: {}", text);
+                }
+                return None;
+            } else if args[0] == "--check-update" {
+                match crate::ipc::trigger_private_update_check_ipc() {
+                    Ok(_) => log::info!("[private-update] triggered immediate update check via IPC"),
+                    Err(err) => log::error!("[private-update] failed to trigger check via IPC: {}", err),
+                }
                 return None;
             } else if args[0] == "--after-install" {
                 if let Err(err) = platform::run_after_install() {

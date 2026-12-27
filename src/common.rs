@@ -2608,13 +2608,73 @@ pub fn get_dst_align_rgba() -> usize {
     1
 }
 
+/// Compile-time pinned server Ed25519 public key (patched by `oneKey.py` to `NEW_PUB_KEY`).
+/// Shared by `read_custom_client()` and private client update manifest verification.
+pub(crate) const CUSTOM_CLIENT_SIGNING_PUBKEY: &str =
+    "5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=";
+
+#[inline]
+pub fn get_custom_client_guid() -> String {
+    config::HARD_SETTINGS
+        .read()
+        .unwrap()
+        .get("custom-client-guid")
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[inline]
+pub fn get_custom_client_build_seq() -> i64 {
+    config::HARD_SETTINGS
+        .read()
+        .unwrap()
+        .get("custom-client-build-seq")
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .unwrap_or(0)
+}
+
+#[inline]
+pub fn current_client_variant() -> &'static str {
+    #[cfg(feature = "flutter")]
+    {
+        "flutter"
+    }
+    #[cfg(not(feature = "flutter"))]
+    {
+        "sciter"
+    }
+}
+
+/// Private silent updates for custom clients are enabled by default unless explicitly
+/// disabled (`allow-auto-update=N`) in custom override/default settings or server strategy.
+#[inline]
+pub fn is_private_auto_update_enabled() -> bool {
+    let raw = config::Config::get_option(keys::OPTION_ALLOW_AUTO_UPDATE);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        true
+    } else {
+        !matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "n" | "no" | "false" | "0"
+        )
+    }
+}
+
+/// Returns true when UI notifications (such as Windows update Toast) must be suppressed.
+#[inline]
+pub fn is_silent_update_mode() -> bool {
+    config::Config::get_bool_option("hide-tray")
+        || config::Config::get_bool_option("silent-incoming")
+        || config::Config::get_bool_option("hide-cm")
+}
+
 pub fn read_custom_client(config: &str) {
     let Ok(data) = decode64(config) else {
         log::error!("Failed to decode custom client config");
         return;
     };
-    const KEY: &str = "5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=";
-    let Some(pk) = get_rs_pk(KEY) else {
+    let Some(pk) = get_rs_pk(CUSTOM_CLIENT_SIGNING_PUBKEY) else {
         log::error!("Failed to parse public key of custom client");
         return;
     };

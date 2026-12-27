@@ -531,6 +531,7 @@ pub enum Data {
     ControlPermissionsRemoteModify(Option<bool>),
     #[cfg(target_os = "windows")]
     FileTransferEnabledState(Option<bool>),
+    CheckPrivateUpdate,
     /// CM -> server: the connection manager's WINDOW went away, which is not the same event
     /// as the operator disconnecting a peer. Linux only, and deliberately: there a session
     /// logout closes every window, and the close arrives at the CM indistinguishable from a
@@ -1266,6 +1267,11 @@ async fn handle(data: Data, stream: &mut Connection) {
         ))]
         Data::ControllingSessionCount(count) => {
             crate::updater::update_controlling_session_count(count);
+        }
+        Data::CheckPrivateUpdate => {
+            if let Err(err) = crate::updater::trigger_private_update_check() {
+                log::warn!("Failed to trigger private update check via IPC: {}", err);
+            }
         }
         #[cfg(target_os = "linux")]
         Data::TerminalSessionCount(_) => {
@@ -2420,6 +2426,12 @@ pub async fn clear_wayland_screencast_restore_token(key: String) -> ResultType<b
 #[tokio::main(flavor = "current_thread")]
 pub async fn update_controlling_session_count(count: usize) -> ResultType<()> {
     set_data_async(&Data::ControllingSessionCount(count)).await
+}
+
+#[cfg(target_os = "windows")]
+#[tokio::main(flavor = "current_thread")]
+pub async fn trigger_private_update_check_ipc() -> ResultType<()> {
+    set_data_async(&Data::CheckPrivateUpdate).await
 }
 
 #[cfg(target_os = "linux")]

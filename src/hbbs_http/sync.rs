@@ -148,6 +148,19 @@ async fn start_hbbs_sync_async() {
                     v["version"] = json!(crate::VERSION);
                     v["id"] = json!(id);
                     v["uuid"] = json!(crate::encode64(hbb_common::get_uuid()));
+                    if crate::is_custom_client() {
+                        let cc_guid = crate::common::get_custom_client_guid();
+                        if !cc_guid.is_empty() {
+                            v["custom_client_guid"] = json!(cc_guid);
+                        }
+                        let build_seq = crate::common::get_custom_client_build_seq();
+                        if build_seq > 0 {
+                            v["build_seq"] = json!(build_seq);
+                        }
+                        v["arch"] = json!(std::env::consts::ARCH);
+                        v["variant"] = json!(crate::common::current_client_variant());
+                        v["update_platform"] = json!(crate::updater::current_update_platform());
+                    }
                     let ab_name = Config::get_option(keys::OPTION_PRESET_ADDRESS_BOOK_NAME);
                     if !ab_name.is_empty() {
                         v[keys::OPTION_PRESET_ADDRESS_BOOK_NAME] = json!(ab_name);
@@ -289,6 +302,18 @@ async fn start_hbbs_sync_async() {
                                 if rsp_modified_at != modified_at {
                                     LocalConfig::set_option("strategy_timestamp".to_string(), rsp_modified_at.to_string());
                                 }
+                            }
+                        }
+                        if let Some(hint) = rsp.remove("update_hint") {
+                            if let Some(rev) = hint.get("rev").and_then(|x| x.as_str()) {
+                                let jitter_secs = hint
+                                    .get("jitter_secs")
+                                    .and_then(|x| x.as_u64())
+                                    .unwrap_or(60);
+                                crate::updater::notify_heartbeat_update_hint(
+                                    rev.to_owned(),
+                                    jitter_secs,
+                                );
                             }
                         }
                     }

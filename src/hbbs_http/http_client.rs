@@ -139,6 +139,29 @@ pub fn create_http_client_with_url(url: &str) -> SyncClient {
     )
 }
 
+/// Creates a sync HTTP client reusing the probed/cached TLS & proxy config for `url`
+/// (supports intranet self-signed HTTPS), while strictly disabling HTTP redirects.
+pub fn create_http_client_with_url_no_redirect(
+    url: &str,
+    timeout: std::time::Duration,
+) -> SyncClient {
+    let proxy_conf = Config::get_socks();
+    let tls_url = get_url_for_tls(url, &proxy_conf);
+    if get_cached_tls_type(tls_url).is_none()
+        || get_cached_tls_accept_invalid_cert(tls_url).is_none()
+    {
+        // Warm up TLS probe cache once using the standard helper
+        let _ = create_http_client_with_url(url);
+    }
+    let tls_type = get_cached_tls_type(tls_url).unwrap_or(TlsType::Rustls);
+    let danger_accept = get_cached_tls_accept_invalid_cert(tls_url).unwrap_or(false);
+    let builder = SyncClient::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .timeout(timeout);
+    configure_http_client!(builder, tls_type, danger_accept, SyncClient)
+}
+
 pub fn create_http_client_with_url_strict(url: &str) -> ResultType<SyncClient> {
     let parsed_url = url::Url::parse(url)?;
     if parsed_url.scheme() != "https" {

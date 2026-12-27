@@ -1,5 +1,6 @@
 mod artifact;
 mod download;
+pub(crate) mod private;
 
 use crate::common::do_check_software_update;
 use artifact::verified_update_artifact_from_release_page_url;
@@ -71,7 +72,8 @@ fn acquire_mac_update_lock() -> ResultType<MacUpdateLock> {
 }
 
 enum UpdateMsg {
-    CheckUpdate,
+    CheckUpdate { force: bool },
+    WakeupHint { rev: String, jitter_secs: u64 },
     Exit,
 }
 
@@ -105,8 +107,25 @@ pub fn start_auto_update() {
 #[allow(dead_code)]
 pub fn manually_check_update() -> ResultType<()> {
     let sender = TX_MSG.lock().unwrap();
-    sender.send(UpdateMsg::CheckUpdate)?;
+    sender.send(UpdateMsg::CheckUpdate { force: true })?;
     Ok(())
+}
+
+#[allow(dead_code)]
+pub fn trigger_private_update_check() -> ResultType<()> {
+    let sender = TX_MSG.lock().unwrap();
+    sender.send(UpdateMsg::CheckUpdate { force: true })?;
+    Ok(())
+}
+
+#[allow(dead_code)]
+pub(crate) fn notify_heartbeat_update_hint(rev: String, jitter_secs: u64) {
+    if !crate::is_custom_client() {
+        return;
+    }
+    if let Ok(sender) = TX_MSG.lock() {
+        let _ = sender.send(UpdateMsg::WakeupHint { rev, jitter_secs });
+    }
 }
 
 #[allow(dead_code)]
@@ -153,6 +172,11 @@ fn start_auto_update_check() -> Sender<UpdateMsg> {
 }
 
 fn start_auto_update_check_(rx_msg: Receiver<UpdateMsg>) {
+    if crate::is_custom_client() {
+        start_private_custom_update_loop(rx_msg);
+        return;
+    }
+
     std::thread::sleep(INITIAL_CHECK_DELAY);
     if let Err(e) = check_update(false) {
         log::error!("Error checking for updates: {}", e);
@@ -163,7 +187,24 @@ fn start_auto_update_check_(rx_msg: Receiver<UpdateMsg>) {
     loop {
         let recv_res = rx_msg.recv_timeout(check_interval);
         match &recv_res {
-            Ok(UpdateMsg::CheckUpdate) | Err(_) => {
+            Ok(UpdateMsg::CheckUpdate { force }) => {
+                if !*force && last_check_time.elapsed() < MIN_INTERVAL {
+                    continue;
+                }
+                if !has_no_active_conns() {
+                    check_interval = RETRY_INTERVAL;
+                    continue;
+                }
+                if let Err(e) = check_update(true) {
+                    log::error!("Error checking for updates: {}", e);
+                    check_interval = RETRY_INTERVAL;
+                } else {
+                    last_check_time = Instant::now();
+                    check_interval = DUR_ONE_DAY;
+                }
+            }
+            Ok(UpdateMsg::WakeupHint { .. }) => {}
+            Err(_) => {
                 if last_check_time.elapsed() < MIN_INTERVAL {
                     // log::debug!("Update check skipped due to minimum interval.");
                     continue;
@@ -173,7 +214,7 @@ fn start_auto_update_check_(rx_msg: Receiver<UpdateMsg>) {
                     check_interval = RETRY_INTERVAL;
                     continue;
                 }
-                if let Err(e) = check_update(matches!(recv_res, Ok(UpdateMsg::CheckUpdate))) {
+                if let Err(e) = check_update(false) {
                     log::error!("Error checking for updates: {}", e);
                     check_interval = RETRY_INTERVAL;
                 } else {
@@ -186,10 +227,80 @@ fn start_auto_update_check_(rx_msg: Receiver<UpdateMsg>) {
     }
 }
 
+fn start_private_custom_update_loop(rx_msg: Receiver<UpdateMsg>) {
+    use hbb_common::rand::Rng;
+
+    // Brief network settle wait (interruptible) before reconciling startup pending_verify
+    match rx_msg.recv_timeout(Duration::from_secs(10)) {
+        Ok(UpdateMsg::Exit) => return,
+        _ => {}
+    }
+    private::reconcile_pending_verify_on_startup();
+
+    let initial_delay_secs: u64 = hbb_common::rand::thread_rng().gen_range(120..=300);
+    let mut check_interval = Duration::from_secs(initial_delay_secs);
+    let mut last_hint_rev = String::new();
+    let mut next_force = false;
+
+    loop {
+        let wait_res = if next_force {
+            next_force = false;
+            Ok(UpdateMsg::CheckUpdate { force: true })
+        } else {
+            rx_msg.recv_timeout(check_interval)
+        };
+
+        let manually = match wait_res {
+            Ok(UpdateMsg::Exit) => break,
+            Ok(UpdateMsg::CheckUpdate { force }) => force,
+            Ok(UpdateMsg::WakeupHint { rev, jitter_secs }) => {
+                if rev.is_empty() || rev == last_hint_rev {
+                    continue;
+                }
+                last_hint_rev = rev;
+                let max_j = jitter_secs.clamp(1, 300);
+                let delay = hbb_common::rand::thread_rng().gen_range(1..=max_j);
+                log::info!(
+                    "[private-update] heartbeat wakeup hint received (rev={}), checking in {}s",
+                    last_hint_rev,
+                    delay
+                );
+                match rx_msg.recv_timeout(Duration::from_secs(delay)) {
+                    Ok(UpdateMsg::Exit) => break,
+                    Ok(UpdateMsg::CheckUpdate { force: true }) => true,
+                    _ => false,
+                }
+            }
+            Err(_) => false,
+        };
+
+        match private::check_private_update(manually) {
+            Ok(private::PrivateCheckOutcome::Idle { next_poll_secs }) => {
+                check_interval = private::compute_jittered_interval(next_poll_secs);
+            }
+            Ok(private::PrivateCheckOutcome::DeferredBusy) => {
+                check_interval = RETRY_INTERVAL;
+            }
+            Ok(private::PrivateCheckOutcome::RateLimited { retry_after_secs }) => {
+                check_interval = Duration::from_secs(retry_after_secs.clamp(5, 900));
+            }
+            Ok(private::PrivateCheckOutcome::Launched) => {
+                // Updater process is taking over; keep a safe fallback interval in case it exits
+                check_interval = RETRY_INTERVAL;
+            }
+            Err(e) => {
+                log::warn!("[private-update] check failed: {}", e);
+                check_interval = RETRY_INTERVAL;
+            }
+        }
+    }
+}
+
 fn check_update(manually: bool) -> ResultType<()> {
     // Custom white-label clients must never contact upstream RustDesk update endpoints
-    // or overwrite themselves with stock RustDesk builds.
+    // or overwrite themselves with stock RustDesk builds; route strictly to private updater.
     if crate::is_custom_client() {
+        let _ = private::check_private_update(manually)?;
         return Ok(());
     }
     // On macOS, auto-update is handled by check_update_as_root() in the service process.
