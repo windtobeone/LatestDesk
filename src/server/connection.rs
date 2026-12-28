@@ -2784,9 +2784,12 @@ impl Connection<'_> {
             };
             // Strictly check storage usability before auth so malformed encrypted/hash storage
             // cannot fall back to being accepted as legacy plaintext.
+            // When the custom build explicitly locks permanent password changes and ships a
+            // usable signed preset password, prefer that preset password over any stale local entry.
+            let prefer_preset = Config::should_prefer_preset_password();
             let (local_storage, local_salt) =
                 Config::get_local_permanent_password_storage_and_salt();
-            if !local_storage.is_empty() {
+            if !prefer_preset && !local_storage.is_empty() {
                 if local_permanent_password_storage_is_usable_for_auth(&local_storage, &local_salt)
                     && self.validate_password_storage(&local_storage)
                 {

@@ -1561,7 +1561,14 @@ impl Config {
         Ok(true)
     }
 
+    pub fn should_prefer_preset_password() -> bool {
+        Self::is_disable_change_permanent_password() && Self::has_usable_preset_password()
+    }
+
     pub fn has_permanent_password() -> bool {
+        if Self::should_prefer_preset_password() {
+            return true;
+        }
         let (local_storage, local_salt) = Self::get_local_permanent_password_storage_and_salt();
         if !local_storage.is_empty() {
             return local_permanent_password_storage_is_usable_for_auth(
@@ -1578,6 +1585,9 @@ impl Config {
     }
 
     pub fn is_using_preset_password() -> bool {
+        if Self::should_prefer_preset_password() {
+            return true;
+        }
         let (local_storage, _) = Self::get_local_permanent_password_storage_and_salt();
         local_storage.is_empty() && Self::has_usable_preset_password()
     }
@@ -1590,6 +1600,19 @@ impl Config {
     }
 
     pub fn get_effective_permanent_password_salt() -> String {
+        if Self::should_prefer_preset_password() {
+            let (preset_storage, preset_salt) = Self::get_preset_password_storage_and_salt();
+            if !preset_salt.is_empty() {
+                if preset_permanent_password_storage_is_usable_for_auth(
+                    &preset_storage,
+                    &preset_salt,
+                ) {
+                    return preset_salt;
+                }
+                return String::new();
+            }
+            return Self::get_salt();
+        }
         let (local_storage, local_salt) = Self::get_local_permanent_password_storage_and_salt();
         if !local_storage.is_empty() {
             if local_permanent_password_storage_is_usable_for_auth(&local_storage, &local_salt) {
@@ -3163,6 +3186,47 @@ mod tests {
         let cfg: PeerConfig = Default::default();
         let res = toml::to_string_pretty(&cfg);
         assert!(res.is_ok());
+    }
+
+    #[test]
+    fn test_disable_change_permanent_password_prefers_preset_over_stale_local() {
+        let preset_salt = "presetsalt123";
+        let preset_h1 = compute_permanent_password_h1("new-preset-pw", preset_salt);
+        let preset_storage = "00".to_owned() + &base64::encode(preset_h1, base64::Variant::Original);
+        let hard_settings = HashMap::from([
+            ("password".to_owned(), preset_storage),
+            ("salt".to_owned(), preset_salt.to_owned()),
+        ]);
+
+        let local_salt = "localsalt999";
+        let local_h1 = compute_permanent_password_h1("stale-local-pw", local_salt);
+        let mut cfg = Config::default();
+        cfg.password = encode_permanent_password_encrypted_storage_from_h1(&local_h1).unwrap();
+        cfg.salt = local_salt.to_owned();
+
+        // Without disable-change-permanent-password, local password takes precedence.
+        with_config_and_hard_settings(cfg.clone(), hard_settings.clone(), || {
+            assert!(!Config::should_prefer_preset_password());
+            assert!(!Config::is_using_preset_password());
+            assert_eq!(Config::get_effective_permanent_password_salt(), local_salt);
+
+            // With disable-change-permanent-password=Y, preset password takes precedence.
+            let prev = BUILTIN_SETTINGS
+                .write()
+                .unwrap()
+                .insert(keys::OPTION_DISABLE_CHANGE_PERMANENT_PASSWORD.to_owned(), "Y".to_owned());
+            assert!(Config::should_prefer_preset_password());
+            assert!(Config::is_using_preset_password());
+            assert!(Config::has_permanent_password());
+            assert_eq!(Config::get_effective_permanent_password_salt(), preset_salt);
+
+            let mut guard = BUILTIN_SETTINGS.write().unwrap();
+            if let Some(old) = prev {
+                guard.insert(keys::OPTION_DISABLE_CHANGE_PERMANENT_PASSWORD.to_owned(), old);
+            } else {
+                guard.remove(keys::OPTION_DISABLE_CHANGE_PERMANENT_PASSWORD);
+            }
+        });
     }
 
     #[test]

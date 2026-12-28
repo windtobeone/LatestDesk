@@ -136,7 +136,7 @@ fn normalize(mut password: Password, on_disk: bool) -> (Option<[u8; 32]>, String
             password.password = plain;
         }
     }
-    if !password.password.is_empty() {
+    if !Config::should_prefer_preset_password() && !password.password.is_empty() {
         if !config::local_permanent_password_storage_is_usable_for_auth(
             &password.password,
             &password.salt,
