@@ -25,6 +25,21 @@ const DEFAULT_MAX_FAILURES: u32 = 3;
 const MAX_PRIVATE_BINARY_BYTES: u64 = 300 * 1024 * 1024;
 const STATE_FILENAME: &str = "private_update_state.json";
 const CACHE_DIRNAME: &str = "private_updates";
+const MSI_OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+
+pub(crate) fn current_private_update_format() -> &'static str {
+    #[cfg(all(target_os = "windows", feature = "flutter"))]
+    {
+        if crate::platform::is_msi_installed().unwrap_or(false) {
+            return "msi";
+        }
+        "exe"
+    }
+    #[cfg(not(all(target_os = "windows", feature = "flutter")))]
+    {
+        "exe"
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct UpdateManifest {
@@ -75,6 +90,10 @@ pub(crate) struct PendingVerify {
     pub from_build_seq: i64,
     pub to_version: String,
     pub started_at: i64,
+    #[serde(default)]
+    pub format: String,
+    #[serde(default)]
+    pub staged_file_path: String,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -180,6 +199,7 @@ pub(crate) fn verify_and_validate_manifest(
     expected_platform: &str,
     expected_arch: &str,
     expected_variant: &str,
+    expected_format: &str,
     local_build_seq: i64,
 ) -> Result<UpdateManifest, (&'static str, String)> {
     let pk = crate::common::get_rs_pk(pubkey_b64).ok_or_else(|| {
@@ -237,22 +257,24 @@ pub(crate) fn verify_and_validate_manifest(
             ),
         ));
     }
-    if manifest.platform != expected_platform
+    if (expected_format != "exe" && expected_format != "msi")
+        || manifest.platform != expected_platform
         || manifest.arch != expected_arch
         || manifest.variant != expected_variant
-        || manifest.format != "exe"
+        || manifest.format != expected_format
     {
         return Err((
             "ARCH_MISMATCH",
             format!(
-                "Manifest target {}/{}/{}/{} does not match local {}/{}/{}/exe",
+                "Manifest target {}/{}/{}/{} does not match local {}/{}/{}/{}",
                 manifest.platform,
                 manifest.arch,
                 manifest.variant,
                 manifest.format,
                 expected_platform,
                 expected_arch,
-                expected_variant
+                expected_variant,
+                expected_format
             ),
         ));
     }
@@ -414,6 +436,7 @@ fn post_report(
         "platform": super::current_update_platform(),
         "arch": std::env::consts::ARCH,
         "variant": crate::common::current_client_variant(),
+        "format": current_private_update_format(),
     });
     let client = create_http_client_with_url_no_redirect(&url, Duration::from_secs(20));
     if let Err(e) = client.post(&url).json(&body).send() {
@@ -443,12 +466,17 @@ pub(crate) fn reconcile_pending_verify_on_startup() {
         return;
     };
     let _ = save_state_to_path(&path, &state);
+    if !pending.staged_file_path.is_empty() {
+        super::remove_update_file(Path::new(&pending.staged_file_path));
+    }
     if report_state == "succeeded" {
         // Clean up cached installer on successful upgrade
-        let cached = cache_dir_path().join(format!("{}.exe", pending.release_guid));
-        super::remove_update_file(&cached);
-        let part = cache_dir_path().join(format!("{}.exe.part", pending.release_guid));
-        super::remove_update_file(&part);
+        for ext in ["exe", "msi"] {
+            let cached = cache_dir_path().join(format!("{}.{}", pending.release_guid, ext));
+            super::remove_update_file(&cached);
+            let part = cache_dir_path().join(format!("{}.{}.part", pending.release_guid, ext));
+            super::remove_update_file(&part);
+        }
         log::info!(
             "[private-update] upgrade to {} (#{}) verified on startup",
             pending.release_guid,
@@ -478,7 +506,12 @@ pub(crate) fn reconcile_pending_verify_on_startup() {
     }
 }
 
-fn verify_pe_and_sha256(path: &Path, expected_size: u64, expected_sha256: &str) -> ResultType<()> {
+fn verify_artifact_and_sha256(
+    path: &Path,
+    expected_format: &str,
+    expected_size: u64,
+    expected_sha256: &str,
+) -> ResultType<()> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.file_type().is_file() {
         bail!("Cached update artifact is not a regular file");
@@ -491,10 +524,22 @@ fn verify_pe_and_sha256(path: &Path, expected_size: u64, expected_sha256: &str) 
         );
     }
     let mut file = fs::File::open(path)?;
-    let mut magic = [0u8; 2];
-    file.read_exact(&mut magic)?;
-    if &magic != b"MZ" {
-        bail!("Update artifact is not a valid Windows PE executable");
+    match expected_format {
+        "exe" => {
+            let mut magic = [0u8; 2];
+            file.read_exact(&mut magic)?;
+            if &magic != b"MZ" {
+                bail!("Update artifact is not a valid Windows PE executable");
+            }
+        }
+        "msi" => {
+            let mut magic = [0u8; 8];
+            file.read_exact(&mut magic)?;
+            if magic != MSI_OLE_MAGIC {
+                bail!("Update artifact is not a valid Windows MSI package");
+            }
+        }
+        other => bail!("Unsupported private update format '{}'", other),
     }
     file.seek(SeekFrom::Start(0))?;
     match verify_sha256_reader(&mut file, expected_sha256) {
@@ -522,12 +567,20 @@ fn download_verified_private_binary(
         code: "CACHE_DIR_ERROR",
         detail: format!("Failed to create private_updates dir: {}", e),
     })?;
-    let final_path = dir.join(format!("{}.exe", manifest.release_guid));
-    let part_path = dir.join(format!("{}.exe.part", manifest.release_guid));
+    let ext = if manifest.format == "msi" { "msi" } else { "exe" };
+    let final_path = dir.join(format!("{}.{}", manifest.release_guid, ext));
+    let part_path = dir.join(format!("{}.{}.part", manifest.release_guid, ext));
 
     // Reuse previously downloaded & verified binary (e.g., after pending_idle deferral)
     if final_path.exists() {
-        if verify_pe_and_sha256(&final_path, manifest.size, &manifest.sha256).is_ok() {
+        if verify_artifact_and_sha256(
+            &final_path,
+            &manifest.format,
+            manifest.size,
+            &manifest.sha256,
+        )
+        .is_ok()
+        {
             return Ok(final_path);
         }
         super::remove_update_file(&final_path);
@@ -648,7 +701,12 @@ fn download_verified_private_binary(
     file.flush().ok();
     drop(file);
 
-    if let Err(e) = verify_pe_and_sha256(&part_path, manifest.size, &manifest.sha256) {
+    if let Err(e) = verify_artifact_and_sha256(
+        &part_path,
+        &manifest.format,
+        manifest.size,
+        &manifest.sha256,
+    ) {
         super::remove_update_file(&part_path);
         return Err(DownloadFailure::Error {
             code: "SHA256_MISMATCH",
@@ -668,7 +726,9 @@ fn download_verified_private_binary(
 #[cfg(target_os = "windows")]
 fn launch_silent_windows_update(
     file_path: &Path,
+    expected_format: &str,
     expected_sha256: &str,
+    on_staged: &mut dyn FnMut(&str),
 ) -> Result<(), (&'static str, String)> {
     let Some(p) = file_path.to_str() else {
         return Err(("LAUNCH_FAILED", "Non-UTF8 update file path".to_string()));
@@ -686,7 +746,7 @@ fn launch_silent_windows_update(
         crate::platform::copy_and_verify_update_file_sha256(p, expected_sha256).map_err(|e| {
             (
                 "TOCTOU_VERIFY_FAILED",
-                format!("Failed copying verified update binary: {}", e),
+                format!("Failed copying verified update artifact: {}", e),
             )
         })?;
     let update_path = match update_file.path_str() {
@@ -697,10 +757,35 @@ fn launch_silent_windows_update(
         }
     };
 
-    // Compile-time embedded custom clients carry their own signed config inside the EXE;
-    // intentionally skip ProgramData\RustDesk\RustDeskCustomClientStaging to prevent TOCTOU
-    // and white-label path leakage.
-    let cmd = format!("\"{}\" --update --silent", update_path);
+    let cmd = match expected_format {
+        "exe" => {
+            // Compile-time embedded custom clients carry their own signed config inside the EXE;
+            // intentionally skip ProgramData\RustDesk\RustDeskCustomClientStaging to prevent TOCTOU
+            // and white-label path leakage.
+            format!("\"{}\" --update --silent", update_path)
+        }
+        "msi" => match crate::platform::build_silent_msi_exec_command(&update_path) {
+            Ok(c) => c,
+            Err(e) => {
+                update_file.cleanup();
+                return Err((
+                    "LAUNCH_FAILED",
+                    format!("Failed building silent msiexec command: {}", e),
+                ));
+            }
+        },
+        other => {
+            update_file.cleanup();
+            return Err((
+                "UNSUPPORTED_FORMAT",
+                format!("Unsupported private update format '{}'", other),
+            ));
+        }
+    };
+
+    // Persist staged temp path (needed especially for MSI cleanup on next startup) BEFORE spawning.
+    on_staged(&update_path);
+
     match crate::platform::launch_privileged_process(session_id, &cmd) {
         Ok(h) if !h.is_null() => {
             unsafe {
@@ -728,11 +813,13 @@ fn launch_silent_windows_update(
 #[cfg(not(target_os = "windows"))]
 fn launch_silent_windows_update(
     _file_path: &Path,
+    _expected_format: &str,
     _expected_sha256: &str,
+    _on_staged: &mut dyn FnMut(&str),
 ) -> Result<(), (&'static str, String)> {
     Err((
         "UNSUPPORTED_PLATFORM",
-        "Private silent update execution is only enabled on Windows in Phase 1".to_string(),
+        "Private silent update execution is only enabled on Windows".to_string(),
     ))
 }
 
@@ -770,6 +857,7 @@ pub(crate) fn check_private_update(manually: bool) -> ResultType<PrivateCheckOut
         });
     };
 
+    let local_format = current_private_update_format();
     let check_url = format!("{}/api/client-update/check", api_base);
     let req_body = serde_json::json!({
         "id": Config::get_id(),
@@ -780,7 +868,7 @@ pub(crate) fn check_private_update(manually: bool) -> ResultType<PrivateCheckOut
         "platform": super::current_update_platform(),
         "arch": std::env::consts::ARCH,
         "variant": crate::common::current_client_variant(),
-        "format": "exe",
+        "format": local_format,
     });
 
     let client = create_http_client_with_url_no_redirect(&check_url, Duration::from_secs(30));
@@ -815,6 +903,7 @@ pub(crate) fn check_private_update(manually: bool) -> ResultType<PrivateCheckOut
         super::current_update_platform(),
         std::env::consts::ARCH,
         crate::common::current_client_variant(),
+        local_format,
         local_seq,
     ) {
         Ok(m) => m,
@@ -966,6 +1055,8 @@ pub(crate) fn check_private_update(manually: bool) -> ResultType<PrivateCheckOut
         from_build_seq: local_seq,
         to_version: manifest.version.clone(),
         started_at: now_unix_secs(),
+        format: manifest.format.clone(),
+        staged_file_path: String::new(),
     });
     let _ = save_state_to_path(&state_path, &state);
 
@@ -982,7 +1073,19 @@ pub(crate) fn check_private_update(manually: bool) -> ResultType<PrivateCheckOut
         "",
     );
 
-    if let Err((code, detail)) = launch_silent_windows_update(&verified_binary, &manifest.sha256) {
+    let mut on_staged = |staged_path: &str| {
+        if let Some(ref mut pending) = state.pending_verify {
+            pending.staged_file_path = staged_path.to_string();
+        }
+        let _ = save_state_to_path(&state_path, &state);
+    };
+
+    if let Err((code, detail)) = launch_silent_windows_update(
+        &verified_binary,
+        &manifest.format,
+        &manifest.sha256,
+        &mut on_staged,
+    ) {
         state.pending_verify = None;
         let (fails, tripped) =
             record_release_failure(&mut state, &manifest.release_guid, max_failures);
@@ -1072,6 +1175,7 @@ mod tests {
             "windows",
             "x86_64",
             "flutter",
+            "exe",
             2,
         )
         .unwrap();
@@ -1089,6 +1193,7 @@ mod tests {
                 "windows",
                 "x86_64",
                 "flutter",
+                "exe",
                 2
             )
             .unwrap_err()
@@ -1107,6 +1212,7 @@ mod tests {
                 "windows",
                 "x86_64",
                 "flutter",
+                "exe",
                 2
             )
             .unwrap_err()
@@ -1125,6 +1231,64 @@ mod tests {
                 "windows",
                 "x86_64",
                 "sciter",
+                "exe",
+                2
+            )
+            .unwrap_err()
+            .0,
+            "ARCH_MISMATCH"
+        );
+
+        // MSI client MUST reject EXE manifest, and EXE client MUST reject MSI manifest
+        assert_eq!(
+            verify_and_validate_manifest(
+                &json,
+                &sig,
+                &pk_b64,
+                "22222222-2222-2222-2222-222222222222",
+                "JLRemote",
+                "windows",
+                "x86_64",
+                "flutter",
+                "msi",
+                2
+            )
+            .unwrap_err()
+            .0,
+            "ARCH_MISMATCH"
+        );
+        let mut msi_manifest = sample_manifest();
+        msi_manifest.format = "msi".to_string();
+        msi_manifest.file_name = "JLRemote.msi".to_string();
+        let (msi_json, msi_sig) = sign_test_manifest(&msi_manifest, &sk);
+        assert_eq!(
+            verify_and_validate_manifest(
+                &msi_json,
+                &msi_sig,
+                &pk_b64,
+                "22222222-2222-2222-2222-222222222222",
+                "JLRemote",
+                "windows",
+                "x86_64",
+                "flutter",
+                "msi",
+                2
+            )
+            .unwrap()
+            .format,
+            "msi"
+        );
+        assert_eq!(
+            verify_and_validate_manifest(
+                &msi_json,
+                &msi_sig,
+                &pk_b64,
+                "22222222-2222-2222-2222-222222222222",
+                "JLRemote",
+                "windows",
+                "x86_64",
+                "flutter",
+                "exe",
                 2
             )
             .unwrap_err()
@@ -1143,6 +1307,7 @@ mod tests {
                 "windows",
                 "x86_64",
                 "flutter",
+                "exe",
                 3
             )
             .unwrap_err()
@@ -1164,6 +1329,7 @@ mod tests {
                 "windows",
                 "x86_64",
                 "flutter",
+                "exe",
                 2
             )
             .unwrap_err()
@@ -1185,6 +1351,7 @@ mod tests {
             "windows",
             "x86_64",
             "flutter",
+            "exe",
             5,
         )
         .unwrap();
@@ -1208,12 +1375,42 @@ mod tests {
                 "windows",
                 "x86_64",
                 "flutter",
+                "exe",
                 5,
             )
             .unwrap_err()
             .0,
             "SIG_INVALID"
         );
+    }
+
+    #[test]
+    fn artifact_magic_validation_distinguishes_pe_exe_and_ole_msi() {
+        use sha2::{Digest, Sha256};
+
+        let dir = std::env::temp_dir().join(format!(
+            "private-update-magic-test-{}",
+            hbb_common::rand::random::<u64>()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        let exe_bytes = b"MZ\x90\x00\x03\x00\x00\x00fake-pe";
+        let exe_sha = hex::encode(Sha256::digest(exe_bytes));
+        let exe_path = dir.join("test.exe");
+        fs::write(&exe_path, exe_bytes).unwrap();
+
+        let mut msi_bytes = MSI_OLE_MAGIC.to_vec();
+        msi_bytes.extend_from_slice(b"fake-msi-payload");
+        let msi_sha = hex::encode(Sha256::digest(&msi_bytes));
+        let msi_path = dir.join("test.msi");
+        fs::write(&msi_path, &msi_bytes).unwrap();
+
+        assert!(verify_artifact_and_sha256(&exe_path, "exe", exe_bytes.len() as u64, &exe_sha).is_ok());
+        assert!(verify_artifact_and_sha256(&exe_path, "msi", exe_bytes.len() as u64, &exe_sha).is_err());
+        assert!(verify_artifact_and_sha256(&msi_path, "msi", msi_bytes.len() as u64, &msi_sha).is_ok());
+        assert!(verify_artifact_and_sha256(&msi_path, "exe", msi_bytes.len() as u64, &msi_sha).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1246,6 +1443,7 @@ mod tests {
                 from_build_seq: 4,
                 to_version: "1.5.5".to_string(),
                 started_at: 1000,
+                ..Default::default()
             }),
         };
         // Still on build_seq 4 -> counts as failure #2
@@ -1265,6 +1463,7 @@ mod tests {
             from_build_seq: 4,
             to_version: "1.5.5".to_string(),
             started_at: 2000,
+            ..Default::default()
         });
         let (_, report_st2, fails2, _, _) =
             reconcile_pending_verify_in_state(&mut st, ch_a, 5, 3).unwrap();
@@ -1281,6 +1480,7 @@ mod tests {
             from_build_seq: 5,
             to_version: "1.5.5".to_string(),
             started_at: 3000,
+            ..Default::default()
         });
         let (_, mig_fail_st, mig_fails, mig_code, _) =
             reconcile_pending_verify_in_state(&mut st, ch_a, 5, 3).unwrap();
@@ -1297,6 +1497,7 @@ mod tests {
             from_build_seq: 5,
             to_version: "1.5.5".to_string(),
             started_at: 4000,
+            ..Default::default()
         });
         let (_, mig_ok_st, mig_ok_fails, _, _) =
             reconcile_pending_verify_in_state(&mut st, ch_b, 1, 3).unwrap();

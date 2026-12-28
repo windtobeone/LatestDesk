@@ -4,7 +4,7 @@ use super::{
     get_custom_client_staging_dir, get_reg_of_hkcr, handle_custom_client_staging_dir_before_update,
     installer_files::ProtectedInstallFile,
     installer_handoff::{run_cmds, InstallCommands},
-    installer_shell::path_for_cmd_environment,
+    installer_shell::{get_system_executable, path_for_cmd_environment},
     remove_custom_client_staging_dir, ResultType, REG_NAME_INSTALL_PRINTER,
 };
 use hbb_common::{allow_err, anyhow::anyhow, bail, log};
@@ -130,6 +130,34 @@ fn verified_msi_install_commands(msi: &Path, quiet: bool) -> ResultType<String> 
         success = ERROR_SUCCESS.0,
         reboot_initiated = ERROR_SUCCESS_REBOOT_INITIATED.0,
         reboot_required = ERROR_SUCCESS_REBOOT_REQUIRED.0,
+    ))
+}
+
+pub fn build_silent_msi_exec_command(msi_path: &str) -> ResultType<String> {
+    if msi_path.is_empty() || msi_path.contains(['\0', '"', '\r', '\n']) {
+        bail!("Unsafe MSI path for silent update: {:?}", msi_path);
+    }
+    let msiexec = get_system_executable("msiexec.exe")?;
+    let msiexec_str = msiexec
+        .to_str()
+        .ok_or_else(|| anyhow!("Non-UTF8 msiexec.exe path"))?;
+    let app_name = crate::get_app_name();
+    let subkey = format!(".{}", app_name.to_lowercase());
+    let printer_installed = get_reg_of_hkcr(&subkey, REG_NAME_INSTALL_PRINTER).as_deref()
+        != Some("0")
+        && remote_printer::is_rd_printer_installed(&app_name).unwrap_or_else(|err| {
+            log::warn!(
+                "Failed to check printer installation status: {err}; skipping printer installation"
+            );
+            false
+        });
+    let printer_args = if printer_installed {
+        ""
+    } else {
+        " INSTALLPRINTER=0"
+    };
+    Ok(format!(
+        "\"{msiexec_str}\" /i \"{msi_path}\" /qn LAUNCH_TRAY_APP=N{printer_args} REBOOT=ReallySuppress /norestart"
     ))
 }
 

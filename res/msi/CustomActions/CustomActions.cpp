@@ -205,8 +205,35 @@ UINT __stdcall RemoveRuntimeGeneratedFiles(
         goto LExit;
     }
 
-    WcaLog(LOGMSG_STANDARD, "Removing runtime-generated files from install folder: %ls", installFolder);
-    DeleteRuntimeGeneratedFile(installFolder, L"RuntimeBroker_rustdesk.exe");
+    WCHAR installDirBuf[MAX_PATH * 2] = {0};
+    WCHAR brokerExeBuf[MAX_PATH] = {0};
+    LPCWSTR sep = wcschr(installFolder, L'|');
+    LPCWSTR cleanInstallFolder = installFolder;
+    if (sep != NULL) {
+        size_t dirLen = (size_t)(sep - installFolder);
+        if (dirLen < (sizeof(installDirBuf) / sizeof(installDirBuf[0]))) {
+            wcsncpy_s(installDirBuf, _countof(installDirBuf), installFolder, dirLen);
+            cleanInstallFolder = installDirBuf;
+        }
+        LPCWSTR brokerPart = sep + 1;
+        if (brokerPart[0] != L'\0' &&
+            wcschr(brokerPart, L'\\') == NULL &&
+            wcschr(brokerPart, L'/') == NULL &&
+            wcsstr(brokerPart, L"..") == NULL) {
+            wcsncpy_s(brokerExeBuf, _countof(brokerExeBuf), brokerPart, _TRUNCATE);
+        }
+    }
+
+    if (cleanInstallFolder[0] == L'\0' || PathIsRootW(cleanInstallFolder)) {
+        WcaLog(LOGMSG_STANDARD, "Refusing runtime cleanup in empty/root folder '%ls'.", cleanInstallFolder);
+        goto LExit;
+    }
+
+    WcaLog(LOGMSG_STANDARD, "Removing runtime-generated files from install folder: %ls", cleanInstallFolder);
+    if (brokerExeBuf[0] != L'\0' && _wcsicmp(brokerExeBuf, L"RuntimeBroker_rustdesk.exe") != 0) {
+        DeleteRuntimeGeneratedFile(cleanInstallFolder, brokerExeBuf);
+    }
+    DeleteRuntimeGeneratedFile(cleanInstallFolder, L"RuntimeBroker_rustdesk.exe");
 
 LExit:
     ReleaseStr(pwzData);
@@ -348,7 +375,16 @@ UINT __stdcall TerminateProcesses(
     MsiGetPropertyW(hInstall, L"TerminateProcesses", szProcess, &cchProcess);
 
     WcaLog(LOGMSG_STANDARD, "Try terminate processes : %ls", szProcess);
-    TerminateProcessesByNameW(szProcess, L"--install");
+    wchar_t *context = NULL;
+    wchar_t *token = wcstok_s(szProcess, L";", &context);
+    while (token != NULL)
+    {
+        if (token[0] != L'\0')
+        {
+            TerminateProcessesByNameW(token, L"--install");
+        }
+        token = wcstok_s(NULL, L";", &context);
+    }
 
 LExit:
     er = SUCCEEDED(hr) ? ERROR_SUCCESS : ERROR_INSTALL_FAILURE;

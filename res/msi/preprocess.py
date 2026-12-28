@@ -241,9 +241,17 @@ def put_app_exe_on_media2():
     return True
 
 
+def compute_broker_exe_name(app_name: str) -> str:
+    slug = "".join(c.lower() for c in (app_name or "") if c.isascii() and c.isalnum())
+    if not slug:
+        slug = "app"
+    return f"RuntimeBroker_{slug}.exe"
+
+
 def gen_pre_vars(args, dist_dir):
     def func(lines, index_start):
-        upgrade_code = uuid.uuid5(uuid.NAMESPACE_OID, app_name + ".exe")
+        upgrade_code = uuid.uuid5(uuid.NAMESPACE_OID, args.app_name + ".exe")
+        broker_exe = compute_broker_exe_name(args.app_name)
 
         indent = g_indent_unit * 1
         to_insert_lines = [
@@ -252,6 +260,7 @@ def gen_pre_vars(args, dist_dir):
             f'{indent}<?define Product="{args.app_name}" ?>\n',
             f'{indent}<?define Description="{args.app_name} Installer" ?>\n',
             f'{indent}<?define ProductLower="{args.app_name.lower()}" ?>\n',
+            f'{indent}<?define BrokerExe="{broker_exe}" ?>\n',
             f'{indent}<?define RegKeyRoot=".$(var.ProductLower)" ?>\n',
             f'{indent}<?define RegKeyInstall="$(var.RegKeyRoot)\\Install" ?>\n',
             f'{indent}<?define BuildDir="{dist_dir}" ?>\n',
@@ -406,6 +415,11 @@ def gen_custom_ARPSYSTEMCOMPONENT(args, _dist_dir):
         print("ARPSYSTEMCOMPONENT is not allowed; native MSI ARP registration must remain visible.")
         return False
 
+    if args.app_name != "RustDesk":
+        for key in ("Contact", "HelpLink", "ReadMe"):
+            if key not in custom_arp:
+                g_arpsystemcomponent.pop(key, None)
+
     g_arpsystemcomponent.update(custom_arp)
 
     if not gen_native_arp_properties():
@@ -465,7 +479,7 @@ def init_global_vars(dist_dir, app_name, args):
 
     def read_process_output(args):
         process = subprocess.Popen(
-            f"{dist_app} {args}",
+            f'"{dist_app}" {args}',
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             shell=True,

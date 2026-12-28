@@ -160,6 +160,8 @@ async fn start_hbbs_sync_async() {
                         v["arch"] = json!(std::env::consts::ARCH);
                         v["variant"] = json!(crate::common::current_client_variant());
                         v["update_platform"] = json!(crate::updater::current_update_platform());
+                        v["update_format"] =
+                            json!(crate::updater::private::current_private_update_format());
                     }
                     let ab_name = Config::get_option(keys::OPTION_PRESET_ADDRESS_BOOK_NAME);
                     if !ab_name.is_empty() {

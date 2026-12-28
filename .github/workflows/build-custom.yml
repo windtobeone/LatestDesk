@@ -44,6 +44,10 @@ on:
         description: 'Build Windows Sciter 32-bit Client'
         type: boolean
         default: true
+      build_msi:
+        description: 'Also Build Windows Flutter MSI Installer (64-bit)'
+        type: boolean
+        default: false
   repository_dispatch:
     types: [build-custom-windows, build-custom-client]
 
@@ -298,6 +302,44 @@ jobs:
         with:
           name: custom-flutter-client
           path: ./flutter_out/
+
+      - name: Add MSBuild to PATH (MSI)
+        if: |
+          (github.event_name == 'workflow_dispatch' && github.event.inputs.build_msi == 'true') ||
+          (github.event_name == 'repository_dispatch' && github.event.client_payload.build_options.msi == true)
+        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+        with:
+          msbuild-architecture: x86
+
+      - name: Build Windows Flutter MSI Installer (64-bit)
+        if: |
+          (github.event_name == 'workflow_dispatch' && github.event.inputs.build_msi == 'true') ||
+          (github.event_name == 'repository_dispatch' && github.event.client_payload.build_options.msi == true)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          pushd ./res/msi
+          python preprocess.py --arp -c -d ../../Release_Flutter --app-name "$env:NEW_APP_NAME"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          nuget restore msi.sln
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          msbuild msi.sln -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $msi = Get-ChildItem ./Package/bin/*/Release/en-us/Package.msi | Select-Object -First 1
+          if (-not $msi) { throw "Package.msi not found after MSBuild" }
+          popd
+          New-Item -ItemType Directory -Force -Path ./flutter_msi_out | Out-Null
+          $msiName = [System.IO.Path]::GetFileNameWithoutExtension($env:NEW_EXE_NAME) + ".msi"
+          Copy-Item $msi.FullName "./flutter_msi_out/$msiName" -Force
+          Get-FileHash "./flutter_msi_out/$msiName" -Algorithm SHA256
+
+      - name: Upload Flutter MSI Temp Artifact
+        if: |
+          (github.event_name == 'workflow_dispatch' && github.event.inputs.build_msi == 'true') ||
+          (github.event_name == 'repository_dispatch' && github.event.client_payload.build_options.msi == true)
+        uses: actions/upload-artifact@v4
+        with:
+          name: custom-flutter-msi-client
+          path: ./flutter_msi_out/
 
   build-windows-sciter-x64:
     if: |
@@ -656,6 +698,15 @@ jobs:
         with:
           name: custom-flutter-client
           path: ./finished_client/Flutter_Win10_x64
+
+      - name: Download Flutter MSI Client
+        if: |
+          ((github.event_name == 'workflow_dispatch' && github.event.inputs.build_flutter == 'true' && github.event.inputs.build_msi == 'true') ||
+          (github.event_name == 'repository_dispatch' && github.event.client_payload.build_options.build_flutter != false && github.event.client_payload.build_options.msi == true))
+        uses: actions/download-artifact@v4
+        with:
+          name: custom-flutter-msi-client
+          path: ./finished_client/Flutter_Win10_x64_MSI
 
       - name: Download Sciter x64 Client
         if: |
