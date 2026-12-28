@@ -43,6 +43,8 @@ pub(crate) struct UpdateManifest {
     pub size: u64,
     pub sha256: String,
     pub published_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrate_to_channel_guid: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -66,6 +68,8 @@ struct CheckUpdateResponse {
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct PendingVerify {
     pub release_guid: String,
+    #[serde(default)]
+    pub expected_channel_guid: String,
     pub expected_build_seq: i64,
     pub from_version: String,
     pub from_build_seq: i64,
@@ -252,7 +256,27 @@ pub(crate) fn verify_and_validate_manifest(
             ),
         ));
     }
-    if manifest.build_seq <= local_build_seq {
+    let is_migration = match manifest
+        .migrate_to_channel_guid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(target_ch) if !target_ch.eq_ignore_ascii_case(expected_channel_guid) => {
+            if manifest.build_seq <= 0 {
+                return Err((
+                    "MANIFEST_INVALID",
+                    format!(
+                        "Cross-channel migration manifest build_seq {} must be positive",
+                        manifest.build_seq
+                    ),
+                ));
+            }
+            true
+        }
+        _ => false,
+    };
+    if !is_migration && manifest.build_seq <= local_build_seq {
         return Err((
             "DOWNGRADE_BLOCKED",
             format!(
@@ -316,10 +340,28 @@ pub(crate) fn is_release_circuit_broken(state: &PrivateUpdateState, release_guid
 /// Reconciles `pending_verify` after service startup and returns an optional report payload.
 pub(crate) fn reconcile_pending_verify_in_state(
     state: &mut PrivateUpdateState,
+    current_channel_guid: &str,
     current_build_seq: i64,
     max_failures: u32,
 ) -> Option<(PendingVerify, &'static str, u32, &'static str, String)> {
     let pending = state.pending_verify.take()?;
+    let expected_ch = pending.expected_channel_guid.trim();
+    if !expected_ch.is_empty() && !current_channel_guid.eq_ignore_ascii_case(expected_ch) {
+        let (fails, tripped) =
+            record_release_failure(state, &pending.release_guid, max_failures);
+        let report_state = if tripped { "circuit_broken" } else { "failed" };
+        let detail = format!(
+            "Service restarted on channel '{}' (expected '{}')",
+            current_channel_guid, expected_ch
+        );
+        return Some((
+            pending,
+            report_state,
+            fails,
+            "POST_UPDATE_CHANNEL_MISMATCH",
+            detail,
+        ));
+    }
     if current_build_seq >= pending.expected_build_seq {
         state.last_release_guid = pending.release_guid.clone();
         state.fail_count = 0;
@@ -396,7 +438,7 @@ pub(crate) fn reconcile_pending_verify_on_startup() {
     let path = state_file_path();
     let mut state = load_state_from_path(&path);
     let Some((pending, report_state, fail_count, err_code, err_detail)) =
-        reconcile_pending_verify_in_state(&mut state, local_seq, DEFAULT_MAX_FAILURES)
+        reconcile_pending_verify_in_state(&mut state, &cc_guid, local_seq, DEFAULT_MAX_FAILURES)
     else {
         return;
     };
@@ -909,8 +951,16 @@ pub(crate) fn check_private_update(manually: bool) -> ResultType<PrivateCheckOut
     }
 
     // Persist pending_verify BEFORE launching updater so restart verifies upgrade outcome
+    let expected_channel_guid = manifest
+        .migrate_to_channel_guid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&manifest.channel_guid)
+        .to_string();
     state.pending_verify = Some(PendingVerify {
         release_guid: manifest.release_guid.clone(),
+        expected_channel_guid,
         expected_build_seq: manifest.build_seq,
         from_version: crate::VERSION.to_string(),
         from_build_seq: local_seq,
@@ -1001,6 +1051,7 @@ mod tests {
             size: 123456,
             sha256: "a".repeat(64),
             published_at: "2026-12-27T09:00:00Z".to_string(),
+            migrate_to_channel_guid: None,
         }
     }
 
@@ -1119,6 +1170,50 @@ mod tests {
             .0,
             "URL_INVALID"
         );
+
+        // Signed cross-channel migration (A #5 -> B #1) is accepted despite target build_seq < local
+        let mut mig = sample_manifest();
+        mig.build_seq = 1;
+        mig.migrate_to_channel_guid = Some("33333333-3333-3333-3333-333333333333".to_string());
+        let (mig_json, mig_sig) = sign_test_manifest(&mig, &sk);
+        let mig_ok = verify_and_validate_manifest(
+            &mig_json,
+            &mig_sig,
+            &pk_b64,
+            "22222222-2222-2222-2222-222222222222",
+            "JLRemote",
+            "windows",
+            "x86_64",
+            "flutter",
+            5,
+        )
+        .unwrap();
+        assert_eq!(
+            mig_ok.migrate_to_channel_guid.as_deref(),
+            Some("33333333-3333-3333-3333-333333333333")
+        );
+
+        // Tampering migrate_to_channel_guid breaks Ed25519 signature
+        let mig_tampered = mig_json.replace(
+            "33333333-3333-3333-3333-333333333333",
+            "44444444-4444-4444-4444-444444444444",
+        );
+        assert_eq!(
+            verify_and_validate_manifest(
+                &mig_tampered,
+                &mig_sig,
+                &pk_b64,
+                "22222222-2222-2222-2222-222222222222",
+                "JLRemote",
+                "windows",
+                "x86_64",
+                "flutter",
+                5,
+            )
+            .unwrap_err()
+            .0,
+            "SIG_INVALID"
+        );
     }
 
     #[test]
@@ -1137,12 +1232,15 @@ mod tests {
 
     #[test]
     fn startup_reconciliation_detects_success_and_silent_rollback_loop() {
+        let ch_a = "22222222-2222-2222-2222-222222222222";
+        let ch_b = "33333333-3333-3333-3333-333333333333";
         let mut st = PrivateUpdateState {
             last_release_guid: "rel-2".to_string(),
             fail_count: 1,
             circuit_broken: false,
             pending_verify: Some(PendingVerify {
                 release_guid: "rel-2".to_string(),
+                expected_channel_guid: ch_a.to_string(),
                 expected_build_seq: 5,
                 from_version: "1.5.5".to_string(),
                 from_build_seq: 4,
@@ -1152,7 +1250,7 @@ mod tests {
         };
         // Still on build_seq 4 -> counts as failure #2
         let (_, report_st, fails, code, _) =
-            reconcile_pending_verify_in_state(&mut st, 4, 3).unwrap();
+            reconcile_pending_verify_in_state(&mut st, ch_a, 4, 3).unwrap();
         assert_eq!(report_st, "failed");
         assert_eq!(fails, 2);
         assert_eq!(code, "POST_UPDATE_SEQ_MISMATCH");
@@ -1161,6 +1259,7 @@ mod tests {
         // Succeeding on build_seq 5 clears fail_count
         st.pending_verify = Some(PendingVerify {
             release_guid: "rel-2".to_string(),
+            expected_channel_guid: ch_a.to_string(),
             expected_build_seq: 5,
             from_version: "1.5.5".to_string(),
             from_build_seq: 4,
@@ -1168,10 +1267,41 @@ mod tests {
             started_at: 2000,
         });
         let (_, report_st2, fails2, _, _) =
-            reconcile_pending_verify_in_state(&mut st, 5, 3).unwrap();
+            reconcile_pending_verify_in_state(&mut st, ch_a, 5, 3).unwrap();
         assert_eq!(report_st2, "succeeded");
         assert_eq!(fails2, 0);
         assert!(!st.circuit_broken);
+
+        // Cross-channel migration A (#5) -> B (#1): still on A fails with POST_UPDATE_CHANNEL_MISMATCH
+        st.pending_verify = Some(PendingVerify {
+            release_guid: "rel-mig".to_string(),
+            expected_channel_guid: ch_b.to_string(),
+            expected_build_seq: 1,
+            from_version: "1.5.5".to_string(),
+            from_build_seq: 5,
+            to_version: "1.5.5".to_string(),
+            started_at: 3000,
+        });
+        let (_, mig_fail_st, mig_fails, mig_code, _) =
+            reconcile_pending_verify_in_state(&mut st, ch_a, 5, 3).unwrap();
+        assert_eq!(mig_fail_st, "failed");
+        assert_eq!(mig_fails, 1);
+        assert_eq!(mig_code, "POST_UPDATE_CHANNEL_MISMATCH");
+
+        // Restarted on B (#1) -> succeeds!
+        st.pending_verify = Some(PendingVerify {
+            release_guid: "rel-mig".to_string(),
+            expected_channel_guid: ch_b.to_string(),
+            expected_build_seq: 1,
+            from_version: "1.5.5".to_string(),
+            from_build_seq: 5,
+            to_version: "1.5.5".to_string(),
+            started_at: 4000,
+        });
+        let (_, mig_ok_st, mig_ok_fails, _, _) =
+            reconcile_pending_verify_in_state(&mut st, ch_b, 1, 3).unwrap();
+        assert_eq!(mig_ok_st, "succeeded");
+        assert_eq!(mig_ok_fails, 0);
     }
 }
 
