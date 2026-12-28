@@ -27,6 +27,23 @@ use windows::{
     },
 };
 
+pub(in crate::platform::windows) fn install_handoff_prefix_for_app(app_name: &str) -> String {
+    let slug: String = app_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if slug.is_empty() {
+        "app".to_owned()
+    } else {
+        slug
+    }
+}
+
+pub(in crate::platform::windows) fn install_handoff_prefix() -> String {
+    install_handoff_prefix_for_app(&crate::get_app_name())
+}
+
 pub(in crate::platform::windows) fn path() -> ResultType<PathBuf> {
     let system = get_system_executable("")?;
     let windows = system
@@ -35,7 +52,8 @@ pub(in crate::platform::windows) fn path() -> ResultType<PathBuf> {
     let temporary = windows.join("Temp");
     let parent = temporary_parent(&temporary)?;
     Ok(parent.join(format!(
-        "rustdesk-install-{}",
+        "{}-install-{}",
+        install_handoff_prefix(),
         uuid::Uuid::new_v4().simple()
     )))
 }

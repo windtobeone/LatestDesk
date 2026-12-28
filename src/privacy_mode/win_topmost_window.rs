@@ -30,10 +30,23 @@ use winapi::{
 pub(super) const PRIVACY_MODE_IMPL: &str = "privacy_mode_impl_mag";
 
 pub const ORIGIN_PROCESS_EXE: &'static str = "C:\\Windows\\System32\\RuntimeBroker.exe";
-pub const WIN_TOPMOST_INJECTED_PROCESS_EXE: &'static str = "RuntimeBroker_rustdesk.exe";
-pub const INJECTED_PROCESS_EXE: &'static str = WIN_TOPMOST_INJECTED_PROCESS_EXE;
+pub const LEGACY_WIN_TOPMOST_INJECTED_PROCESS_EXE: &'static str = "RuntimeBroker_rustdesk.exe";
 pub(super) const PRIVACY_WINDOW_CLASS: &'static str = "RustDeskPrivacyWindowClass";
 pub(super) const PRIVACY_WINDOW_NAME: &'static str = "RustDeskPrivacyWindow";
+
+pub fn injected_process_exe_for_app(app_name: &str) -> String {
+    let slug: String = app_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let slug = if slug.is_empty() { "app" } else { slug.as_str() };
+    format!("RuntimeBroker_{slug}.exe")
+}
+
+pub fn injected_process_exe() -> String {
+    injected_process_exe_for_app(&crate::get_app_name())
+}
 const PRIVACY_WINDOW_WAIT_MILLIS: u128 = 1_000;
 const PRIVACY_WINDOW_WAIT_EXTRA_MONITOR_MILLIS: u128 = 500;
 const PRIVACY_WINDOW_POLL_INTERVAL_MILLIS: u64 = 100;
@@ -221,7 +234,7 @@ impl PrivacyModeImpl {
 
         // let cmdline = cur_dir.join("MiniBroker.exe").to_string_lossy().to_string();
         let cmdline = cur_dir
-            .join(INJECTED_PROCESS_EXE)
+            .join(injected_process_exe())
             .to_string_lossy()
             .to_string();
 

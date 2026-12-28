@@ -3,7 +3,7 @@ use crate::{
     common::PORTABLE_APPNAME_RUNTIME_ENV_KEY,
     custom_server::*,
     ipc,
-    privacy_mode::win_topmost_window::{self, WIN_TOPMOST_INJECTED_PROCESS_EXE},
+    privacy_mode::win_topmost_window,
 };
 use base::message_proto::{DisplayInfo, Resolution, WindowsSession};
 use hbb_common::{
@@ -1473,22 +1473,34 @@ fn get_default_install_path() -> String {
     format!("{}\\{}", pf, crate::get_app_name())
 }
 
+fn broker_taskkill_cmds() -> String {
+    let broker_exe = win_topmost_window::injected_process_exe();
+    if broker_exe != win_topmost_window::LEGACY_WIN_TOPMOST_INJECTED_PROCESS_EXE {
+        format!(
+            "taskkill /F /IM {broker_exe} > nul 2>&1\r\n    taskkill /F /IM {legacy} > nul 2>&1",
+            legacy = win_topmost_window::LEGACY_WIN_TOPMOST_INJECTED_PROCESS_EXE,
+        )
+    } else {
+        format!("taskkill /F /IM {broker_exe} > nul 2>&1")
+    }
+}
+
 pub fn check_update_broker_process() -> ResultType<()> {
-    let process_exe = win_topmost_window::INJECTED_PROCESS_EXE;
+    let process_exe = win_topmost_window::injected_process_exe();
     let origin_process_exe = win_topmost_window::ORIGIN_PROCESS_EXE;
 
     let exe_file = std::env::current_exe()?;
     let Some(cur_dir) = exe_file.parent() else {
         bail!("Cannot get parent of current exe file");
     };
-    let cur_exe = cur_dir.join(process_exe);
+    let cur_exe = cur_dir.join(&process_exe);
 
     // Force update broker exe if failed to check modified time.
     let cmds = format!(
         "
-        chcp 65001
-        taskkill /F /IM {process_exe}
-        copy /Y \"{origin_process_exe}\" \"{cur_exe}\"
+        chcp 65001 > nul 2>&1
+        taskkill /F /IM {process_exe} > nul 2>&1
+        copy /Y \"{origin_process_exe}\" \"{cur_exe}\" > nul 2>&1
     ",
         cur_exe = cur_exe.to_string_lossy(),
     );
@@ -1547,13 +1559,24 @@ pub fn copy_raw_cmd(src_raw: &str, _raw: &str, _path: &str) -> ResultType<String
 
 pub fn copy_exe_cmd(src_exe: &str, exe: &str, path: &str) -> ResultType<String> {
     let main_exe = copy_raw_cmd(src_exe, exe, path)?;
+    let broker_exe = win_topmost_window::injected_process_exe();
+    let kill_brokers = broker_taskkill_cmds();
+    let legacy_cleanup =
+        if broker_exe != win_topmost_window::LEGACY_WIN_TOPMOST_INJECTED_PROCESS_EXE {
+            format!(
+                "\r\n        if exist \"{path}\\{legacy}\" del /f /q \"{path}\\{legacy}\" > nul 2>&1",
+                legacy = win_topmost_window::LEGACY_WIN_TOPMOST_INJECTED_PROCESS_EXE,
+            )
+        } else {
+            String::new()
+        };
     Ok(format!(
         "
+        {kill_brokers}{legacy_cleanup}
         {main_exe}
-        copy /Y \"{ORIGIN_PROCESS_EXE}\" \"{path}\\{broker_exe}\"
+        copy /Y \"{ORIGIN_PROCESS_EXE}\" \"{path}\\{broker_exe}\" > nul 2>&1
         ",
         ORIGIN_PROCESS_EXE = win_topmost_window::ORIGIN_PROCESS_EXE,
-        broker_exe = win_topmost_window::INJECTED_PROCESS_EXE,
     ))
 }
 
@@ -1889,13 +1912,13 @@ pub fn run_after_install() -> ResultType<()> {
     let (_, _, _, exe) = get_install_info();
     run_cmds(
         native_after_install_commands(get_after_install(&exe, None, None, None), &exe, false)?,
-        true,
+        false,
         "after_install",
     )
 }
 
 pub fn run_before_uninstall() -> ResultType<()> {
-    run_cmds(get_before_uninstall(true)?, true, "before_install")
+    run_cmds(get_before_uninstall(true)?, false, "before_install")
 }
 
 fn get_before_uninstall(kill_self: bool) -> ResultType<String> {
@@ -1908,17 +1931,17 @@ fn get_before_uninstall(kill_self: bool) -> ResultType<String> {
     } else {
         format!(" /FI \"PID ne {}\"", get_current_pid())
     };
+    let kill_brokers = broker_taskkill_cmds();
     Ok(format!(
         "
-    chcp 65001
+    chcp 65001 > nul 2>&1
     {remove_service}
-    taskkill /F /IM {broker_exe}
-    taskkill /F /IM {app_name}.exe{filter}
-    reg delete HKEY_CLASSES_ROOT\\.{ext} /f
-    reg delete HKEY_CLASSES_ROOT\\{ext} /f
-    netsh advfirewall firewall delete rule name=\"{app_name} Service\"
+    {kill_brokers}
+    taskkill /F /IM {app_name}.exe{filter} > nul 2>&1
+    reg delete HKEY_CLASSES_ROOT\\.{ext} /f > nul 2>&1
+    reg delete HKEY_CLASSES_ROOT\\{ext} /f > nul 2>&1
+    netsh advfirewall firewall delete rule name=\"{app_name} Service\" > nul 2>&1
     ",
-        broker_exe = WIN_TOPMOST_INJECTED_PROCESS_EXE,
     ))
 }
 
@@ -1991,7 +2014,7 @@ pub fn uninstall_me(kill_self: bool) -> ResultType<()> {
             }
         }
     }
-    run_cmds(get_uninstall(kill_self, true)?, true, "uninstall")
+    run_cmds(get_uninstall(kill_self, true)?, false, "uninstall")
 }
 
 fn write_vbs(cmds: String, tip: &str) -> ResultType<PathBuf> {
@@ -3445,16 +3468,16 @@ pub fn uninstall_service(show_new_window: bool, _: bool) -> bool {
         }
     };
     Config::set_option("stop-service".into(), "Y".into());
+    let kill_brokers = broker_taskkill_cmds();
     let cmds = format!(
         "
-    chcp 65001
+    chcp 65001 > nul 2>&1
     {remove_service}
     if exist \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\" del /f /q \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\"
-    taskkill /F /IM {broker_exe}
-    taskkill /F /IM {app_name}.exe{filter}
+    {kill_brokers}
+    taskkill /F /IM {app_name}.exe{filter} > nul 2>&1
     ",
         app_name = crate::get_app_name(),
-        broker_exe = WIN_TOPMOST_INJECTED_PROCESS_EXE,
     );
     if let Err(err) = run_cmds(cmds, false, "uninstall") {
         Config::set_option("stop-service".into(), "".into());
@@ -4195,6 +4218,10 @@ pub fn try_remove_temp_update_files() {
         return;
     };
 
+    let app_install_prefix = format!(
+        "{}-install-",
+        installer_handoff::directory::install_handoff_prefix()
+    );
     let one_hour = std::time::Duration::from_secs(60 * 60);
     for entry in entries {
         if let Ok(entry) = entry {
@@ -4204,6 +4231,7 @@ pub fn try_remove_temp_update_files() {
                 if (file_name.starts_with("rustdesk-")
                     && (file_name.ends_with(".msi") || file_name.ends_with(".exe")))
                     || (file_name.starts_with("rustdesk_install_") && file_name.ends_with(".bat"))
+                    || (file_name.starts_with(&app_install_prefix) && file_name.ends_with(".bat"))
                 {
                     // Skip files modified within the last hour to avoid deleting files being downloaded
                     if let Ok(metadata) = std::fs::metadata(&path) {
@@ -4228,14 +4256,21 @@ pub fn try_remove_temp_update_files() {
 
 #[inline]
 pub fn try_kill_broker() {
-    allow_err!(std::process::Command::new("cmd")
-        .arg("/c")
-        .arg(&format!(
-            "taskkill /F /IM {}",
-            WIN_TOPMOST_INJECTED_PROCESS_EXE
-        ))
+    let broker_exe = win_topmost_window::injected_process_exe();
+    allow_err!(std::process::Command::new("taskkill")
+        .args(["/F", "/IM", broker_exe.as_str()])
         .creation_flags(winapi::um::winbase::CREATE_NO_WINDOW)
         .spawn());
+    if broker_exe != win_topmost_window::LEGACY_WIN_TOPMOST_INJECTED_PROCESS_EXE {
+        allow_err!(std::process::Command::new("taskkill")
+            .args([
+                "/F",
+                "/IM",
+                win_topmost_window::LEGACY_WIN_TOPMOST_INJECTED_PROCESS_EXE,
+            ])
+            .creation_flags(winapi::um::winbase::CREATE_NO_WINDOW)
+            .spawn());
+    }
 }
 
 pub fn message_box(text: &str) {

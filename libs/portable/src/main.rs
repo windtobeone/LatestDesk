@@ -37,6 +37,17 @@ fn app_dir_name(exe: &str) -> String {
         .unwrap_or_else(|| APP_PREFIX.to_owned())
 }
 
+#[cfg(any(windows, test))]
+fn broker_exe_name(app_name: &str) -> String {
+    let slug: String = app_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let slug = if slug.is_empty() { "app" } else { slug.as_str() };
+    format!("RuntimeBroker_{slug}.exe")
+}
+
 fn is_timestamp_matches(dir: &Path, ts: &mut u64) -> bool {
     let Ok(app_metadata) = std::str::from_utf8(APP_METADATA) else {
         return true;
@@ -161,12 +172,13 @@ fn setup(
     _args: &Vec<String>,
     _ui: &mut bool,
 ) -> Option<PathBuf> {
+    let app_name = app_dir_name(&reader.exe);
     let dir = if let Some(dir) = dir {
         dir
     } else {
         // home dir
         if let Some(dir) = dirs::data_local_dir() {
-            dir.join(app_dir_name(&reader.exe))
+            dir.join(&app_name)
         } else {
             eprintln!("not found data local dir");
             return None;
@@ -189,7 +201,7 @@ fn setup(
     }
     write_meta(&dir, ts, &metadata_paths);
     #[cfg(windows)]
-    win::copy_runtime_broker(&dir);
+    win::copy_runtime_broker(&dir, &app_name);
     #[cfg(linux)]
     reader.configure_permission(&dir);
     Some(dir.join(&reader.exe))
@@ -321,7 +333,7 @@ mod win {
 
     // Used for privacy mode(magnifier impl).
     pub const RUNTIME_BROKER_EXE: &'static str = "C:\\Windows\\System32\\RuntimeBroker.exe";
-    pub const WIN_TOPMOST_INJECTED_PROCESS_EXE: &'static str = "RuntimeBroker_rustdesk.exe";
+    pub const LEGACY_WIN_TOPMOST_INJECTED_PROCESS_EXE: &'static str = "RuntimeBroker_rustdesk.exe";
 
     pub(super) fn schedule_verified_update_cleanup() -> std::io::Result<()> {
         use windows::{
@@ -350,10 +362,20 @@ mod win {
         .map_err(std::io::Error::other)
     }
 
-    pub(super) fn copy_runtime_broker(dir: &Path) {
+    pub(super) fn copy_runtime_broker(dir: &Path, app_name: &str) {
         let src = RUNTIME_BROKER_EXE;
-        let tgt = WIN_TOPMOST_INJECTED_PROCESS_EXE;
-        let target_file = dir.join(tgt);
+        let tgt = super::broker_exe_name(app_name);
+        if tgt != LEGACY_WIN_TOPMOST_INJECTED_PROCESS_EXE {
+            let legacy_file = dir.join(LEGACY_WIN_TOPMOST_INJECTED_PROCESS_EXE);
+            if legacy_file.exists() {
+                let _allow_err = Command::new("taskkill")
+                    .args(["/F", "/IM", LEGACY_WIN_TOPMOST_INJECTED_PROCESS_EXE])
+                    .creation_flags(winapi::um::winbase::CREATE_NO_WINDOW)
+                    .output();
+                let _allow_err = fs::remove_file(&legacy_file);
+            }
+        }
+        let target_file = dir.join(&tgt);
         if target_file.exists() {
             if let (Ok(src_file), Ok(tgt_file)) = (fs::read(src), fs::read(&target_file)) {
                 let src_md5 = format!("{:x}", md5::compute(&src_file));
@@ -364,10 +386,10 @@ mod win {
             }
         }
         let _allow_err = Command::new("taskkill")
-            .args(&["/F", "/IM", "RuntimeBroker_rustdesk.exe"])
+            .args(["/F", "/IM", tgt.as_str()])
             .creation_flags(winapi::um::winbase::CREATE_NO_WINDOW)
             .output();
-        let _allow_err = std::fs::copy(src, &format!("{}\\{}", dir.to_string_lossy(), tgt));
+        let _allow_err = fs::copy(src, &target_file);
     }
 
     /// Check if the executable is a Quick Support version.
@@ -400,5 +422,14 @@ mod meta_tests {
         assert_eq!(resolve_within(base, "C:\\Windows\\System32\\x.dll"), None);
         assert_eq!(resolve_within(base, "."), None);
         assert_eq!(resolve_within(base, ""), None);
+    }
+
+    #[test]
+    fn broker_exe_name_follows_custom_app_name() {
+        assert_eq!(broker_exe_name("RustDesk"), "RuntimeBroker_rustdesk.exe");
+        assert_eq!(broker_exe_name("JRreo"), "RuntimeBroker_jrreo.exe");
+        assert_eq!(broker_exe_name("JLRemote"), "RuntimeBroker_jlremote.exe");
+        assert_eq!(broker_exe_name("My Remote"), "RuntimeBroker_myremote.exe");
+        assert_eq!(broker_exe_name("捷连远程"), "RuntimeBroker_app.exe");
     }
 }
