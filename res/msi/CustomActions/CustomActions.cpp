@@ -184,6 +184,10 @@ UINT __stdcall RemoveRuntimeGeneratedFiles(
     LPWSTR installFolder = NULL;
     LPWSTR pwz = NULL;
     LPWSTR pwzData = NULL;
+    WCHAR installDirBuf[MAX_PATH * 2] = {0};
+    WCHAR brokerExeBuf[MAX_PATH] = {0};
+    LPCWSTR sep = NULL;
+    LPCWSTR cleanInstallFolder = NULL;
 
     hr = WcaInitialize(hInstall, "RemoveRuntimeGeneratedFiles");
     ExitOnFailure(hr, "Failed to initialize");
@@ -205,10 +209,8 @@ UINT __stdcall RemoveRuntimeGeneratedFiles(
         goto LExit;
     }
 
-    WCHAR installDirBuf[MAX_PATH * 2] = {0};
-    WCHAR brokerExeBuf[MAX_PATH] = {0};
-    LPCWSTR sep = wcschr(installFolder, L'|');
-    LPCWSTR cleanInstallFolder = installFolder;
+    sep = wcschr(installFolder, L'|');
+    cleanInstallFolder = installFolder;
     if (sep != NULL) {
         size_t dirLen = (size_t)(sep - installFolder);
         if (dirLen < (sizeof(installDirBuf) / sizeof(installDirBuf[0]))) {
@@ -368,6 +370,8 @@ UINT __stdcall TerminateProcesses(
     int nResult = 0;
     wchar_t szProcess[256] = {0};
     DWORD cchProcess = sizeof(szProcess) / sizeof(szProcess[0]);
+    wchar_t *context = NULL;
+    wchar_t *token = NULL;
 
     hr = WcaInitialize(hInstall, "TerminateProcesses");
     ExitOnFailure(hr, "Failed to initialize");
@@ -375,8 +379,7 @@ UINT __stdcall TerminateProcesses(
     MsiGetPropertyW(hInstall, L"TerminateProcesses", szProcess, &cchProcess);
 
     WcaLog(LOGMSG_STANDARD, "Try terminate processes : %ls", szProcess);
-    wchar_t *context = NULL;
-    wchar_t *token = wcstok_s(szProcess, L";", &context);
+    token = wcstok_s(szProcess, L";", &context);
     while (token != NULL)
     {
         if (token[0] != L'\0')
