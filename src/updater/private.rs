@@ -28,14 +28,14 @@ const CACHE_DIRNAME: &str = "private_updates";
 const MSI_OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
 pub(crate) fn current_private_update_format() -> &'static str {
-    #[cfg(all(target_os = "windows", feature = "flutter"))]
+    #[cfg(target_os = "windows")]
     {
         if crate::platform::is_msi_installed().unwrap_or(false) {
             return "msi";
         }
         "exe"
     }
-    #[cfg(not(all(target_os = "windows", feature = "flutter")))]
+    #[cfg(not(target_os = "windows"))]
     {
         "exe"
     }
@@ -1289,6 +1289,45 @@ mod tests {
                 "x86_64",
                 "flutter",
                 "exe",
+                2
+            )
+            .unwrap_err()
+            .0,
+            "ARCH_MISMATCH"
+        );
+
+        // Win7 Sciter x64 MSI accepts matching sciter/x86_64/msi and rejects flutter/x86_64/msi
+        let mut sciter_msi = sample_manifest();
+        sciter_msi.variant = "sciter".to_string();
+        sciter_msi.format = "msi".to_string();
+        sciter_msi.file_name = "JLRemote-win7-legacy-x64.msi".to_string();
+        let (sciter_msi_json, sciter_msi_sig) = sign_test_manifest(&sciter_msi, &sk);
+        let sciter_msi_ok = verify_and_validate_manifest(
+            &sciter_msi_json,
+            &sciter_msi_sig,
+            &pk_b64,
+            "22222222-2222-2222-2222-222222222222",
+            "JLRemote",
+            "windows",
+            "x86_64",
+            "sciter",
+            "msi",
+            2,
+        )
+        .unwrap();
+        assert_eq!(sciter_msi_ok.variant, "sciter");
+        assert_eq!(sciter_msi_ok.format, "msi");
+        assert_eq!(
+            verify_and_validate_manifest(
+                &sciter_msi_json,
+                &sciter_msi_sig,
+                &pk_b64,
+                "22222222-2222-2222-2222-222222222222",
+                "JLRemote",
+                "windows",
+                "x86_64",
+                "flutter",
+                "msi",
                 2
             )
             .unwrap_err()

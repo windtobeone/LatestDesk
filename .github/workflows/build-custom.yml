@@ -45,7 +45,7 @@ on:
         type: boolean
         default: true
       build_msi:
-        description: 'Also Build Windows Flutter MSI Installer (64-bit)'
+        description: 'Also Build Windows x64 MSI Installers (Flutter & Sciter x64)'
         type: boolean
         default: false
   repository_dispatch:
@@ -506,6 +506,47 @@ jobs:
           name: custom-sciter-x64-client
           path: ./sciter_x64_out/
 
+      - name: Add MSBuild to PATH (Sciter x64 MSI)
+        if: |
+          (github.event_name == 'workflow_dispatch' && github.event.inputs.build_msi == 'true') ||
+          (github.event_name == 'repository_dispatch' && github.event.client_payload.build_options.msi == true)
+        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+        with:
+          msbuild-architecture: x86
+
+      - name: Build Windows Sciter x64 MSI Installer (Win7+)
+        if: |
+          (github.event_name == 'workflow_dispatch' && github.event.inputs.build_msi == 'true') ||
+          (github.event_name == 'repository_dispatch' && github.event.client_payload.build_options.msi == true)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path ./Release_Sciter_x64_MSI | Out-Null
+          Copy-Item ./Release_Sciter_x64/* ./Release_Sciter_x64_MSI/ -Recurse -Force
+          Move-Item ./Release_Sciter_x64_MSI/rustdesk.exe "./Release_Sciter_x64_MSI/$($env:NEW_EXE_NAME)" -Force
+          pushd ./res/msi
+          python preprocess.py --arp -c -d ../../Release_Sciter_x64_MSI --app-name "$env:NEW_APP_NAME"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          nuget restore msi.sln
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          msbuild msi.sln -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $msi = Get-ChildItem ./Package/bin/*/Release/en-us/Package.msi | Select-Object -First 1
+          if (-not $msi) { throw "Package.msi not found after MSBuild" }
+          popd
+          New-Item -ItemType Directory -Force -Path ./sciter_x64_msi_out | Out-Null
+          $msiName = [System.IO.Path]::GetFileNameWithoutExtension($env:NEW_EXE_NAME) + "-win7-legacy-x64.msi"
+          Copy-Item $msi.FullName "./sciter_x64_msi_out/$msiName" -Force
+          Get-FileHash "./sciter_x64_msi_out/$msiName" -Algorithm SHA256
+
+      - name: Upload Sciter x64 MSI Temp Artifact
+        if: |
+          (github.event_name == 'workflow_dispatch' && github.event.inputs.build_msi == 'true') ||
+          (github.event_name == 'repository_dispatch' && github.event.client_payload.build_options.msi == true)
+        uses: actions/upload-artifact@v4
+        with:
+          name: custom-sciter-x64-msi-client
+          path: ./sciter_x64_msi_out/
+
   build-windows-sciter-x86:
     if: |
       (github.event_name == 'workflow_dispatch' && github.event.inputs.build_sciter_x86 == 'true') ||
@@ -716,6 +757,15 @@ jobs:
         with:
           name: custom-sciter-x64-client
           path: ./finished_client/Sciter_Win7_Legacy_x64
+
+      - name: Download Sciter x64 MSI Client
+        if: |
+          ((github.event_name == 'workflow_dispatch' && github.event.inputs.build_sciter_x64 == 'true' && github.event.inputs.build_msi == 'true') ||
+          (github.event_name == 'repository_dispatch' && github.event.client_payload.build_options.build_sciter_x64 != false && github.event.client_payload.build_options.msi == true))
+        uses: actions/download-artifact@v4
+        with:
+          name: custom-sciter-x64-msi-client
+          path: ./finished_client/Sciter_Win7_Legacy_x64_MSI
 
       - name: Download Sciter x86 Client
         if: |
