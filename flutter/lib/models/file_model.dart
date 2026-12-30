@@ -284,12 +284,14 @@ class FileModel {
       final toPath = otherSideData.directory.path;
       final isWindows = otherSideData.options.isWindows;
       final showHidden = otherSideData.options.showHidden;
-      final jobID = jobController.addTransferJob(entry, false);
+      final destPath = PathUtil.join(toPath, entry.name, isWindows);
+      final jobID =
+          jobController.addTransferJob(entry, false, toPath: destPath);
       webSendLocalFiles(
         handleIndex: handleIndex,
         actId: jobID,
         path: entry.path,
-        to: PathUtil.join(toPath, entry.name, isWindows),
+        to: destPath,
         fileNum: 0,
         includeHidden: showHidden,
         isRemote: false,
@@ -394,7 +396,11 @@ class FileController {
     final savedDir = (await bind.sessionGetPeerOption(
         sessionId: sessionId, name: isLocal ? "local_dir" : "remote_dir"));
     Future<bool> tryOpenReadyDirs() async {
+      final preferThisPc = (isDesktop || isWebDesktop) &&
+          options.value.isWindows &&
+          savedDir.isEmpty;
       final dirs = <String>{
+        if (preferThisPc) '/',
         if (directory.value.path.isNotEmpty) directory.value.path,
         if (savedDir.isNotEmpty) savedDir,
         options.value.home,
@@ -434,7 +440,12 @@ class FileController {
 
   void toggleShowHidden({bool? showHidden}) {
     options.value.showHidden = showHidden ?? !options.value.showHidden;
+    options.refresh();
     refresh();
+  }
+
+  void goToThisPc() {
+    openDirectory('/');
   }
 
   void changeSortStyle(SortBy sort, {bool? isLocal, bool ascending = true}) {
@@ -571,18 +582,20 @@ class FileController {
     final isWindows = otherSideData.options.isWindows;
     final showHidden = otherSideData.options.showHidden;
     for (var from in items.items) {
-      final jobID = jobController.addTransferJob(from, isRemoteToLocal);
+      final destPath = PathUtil.join(toPath, from.name, isWindows);
+      final jobID = jobController.addTransferJob(from, isRemoteToLocal,
+          toPath: destPath);
       bind.sessionSendFiles(
           sessionId: sessionId,
           actId: jobID,
           path: from.path,
-          to: PathUtil.join(toPath, from.name, isWindows),
+          to: destPath,
           fileNum: 0,
           includeHidden: showHidden,
           isRemote: isRemoteToLocal,
           isDir: from.isDirectory);
       debugPrint(
-          "path: ${from.path}, toPath: $toPath, to: ${PathUtil.join(toPath, from.name, isWindows)}");
+          "path: ${from.path}, toPath: $toPath, to: $destPath");
     }
 
     if (isWeb ||
@@ -930,12 +943,13 @@ class JobController {
   }
 
   // return jobID
-  int addTransferJob(Entry from, bool isRemoteToLocal) {
+  int addTransferJob(Entry from, bool isRemoteToLocal, {String toPath = ''}) {
     final jobID = JobController.jobID.next();
     jobTable.add(JobProgress()
       ..type = JobType.transfer
       ..fileName = path.basename(from.path)
       ..jobName = from.path
+      ..to = toPath
       ..totalSize = from.size
       ..state = JobState.inProgress
       ..id = jobID
@@ -1097,6 +1111,43 @@ class JobController {
 
   Future<void> cancelJob(int id) async {
     await bind.sessionCancelJob(sessionId: sessionId, actId: id);
+  }
+
+  bool get hasActiveJobs => jobTable.any((job) =>
+      job.state == JobState.inProgress ||
+      job.state == JobState.none ||
+      job.state == JobState.paused);
+
+  bool get hasFinishedJobs => jobTable
+      .any((job) => job.state == JobState.done || job.state == JobState.error);
+
+  Future<void> cancelAllActiveJobs() async {
+    final activeIds = <int>[];
+    for (final job in jobTable) {
+      if (job.state == JobState.inProgress ||
+          job.state == JobState.none ||
+          job.state == JobState.paused) {
+        activeIds.add(job.id);
+        job.state = JobState.done;
+        job.err = 'cancel';
+        job.recvJobRes = true;
+      }
+    }
+    if (activeIds.isEmpty) return;
+    jobTable.refresh();
+    for (final id in activeIds) {
+      try {
+        await cancelJob(id);
+      } catch (e) {
+        debugPrint('Failed to cancel active job $id: $e');
+      }
+    }
+  }
+
+  void clearFinishedJobs() {
+    jobTable.removeWhere(
+        (job) => job.state == JobState.done || job.state == JobState.error);
+    jobTable.refresh();
   }
 
   Future<void> loadLastJob(Map<String, dynamic> evt) async {
@@ -1449,6 +1500,8 @@ class Entry {
   String name = "";
   String path = "";
   int size = 0;
+  String? displayLabel;
+  bool isQuickAccess = false;
 
   Entry();
 
@@ -1707,7 +1760,7 @@ class SelectedItems {
 
   void selectAll(List<Entry> entries) {
     items.clear();
-    items.addAll(entries);
+    items.addAll(entries.where((e) => !e.isDrive));
   }
 
   static bool valid(RxList<Entry> items) {
@@ -1755,7 +1808,9 @@ List<Entry> _sortList(List<Entry> list, SortBy sortType, bool ascending) {
     return ascending ? list : list.reversed.toList();
   } else if (sortType == SortBy.type) {
     // making list of only folders.
-    final dirs = list.where((element) => element.isDirectory).toList();
+    final dirs = list
+        .where((element) => element.isDirectory || element.isDrive)
+        .toList();
 
     // sorting folders by name.
     dirs.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
@@ -1780,7 +1835,9 @@ List<Entry> _sortList(List<Entry> list, SortBy sortType, bool ascending) {
     }
 
     // making list of only folders.
-    final dirs = list.where((element) => element.isDirectory).toList();
+    final dirs = list
+        .where((element) => element.isDirectory || element.isDrive)
+        .toList();
     // sorting folder list by name.
     dirs.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
 

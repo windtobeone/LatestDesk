@@ -153,6 +153,13 @@ class _RemotePageState extends State<RemotePage>
     _ffi.ffiModel.updateEventListener(sessionId, widget.id);
     if (!isWeb) bind.pluginSyncUi(syncTo: kAppTypeDesktopRemote);
     _ffi.qualityMonitorModel.checkShowQualityMonitor(sessionId);
+    _ffi.inputModel.onToggleToolbarShortcut = () {
+      if (stateGlobal.fullscreen.isTrue) {
+        widget.toolbarState.switchHideInFullscreen();
+      } else {
+        widget.toolbarState.switchHide(sessionId);
+      }
+    };
     _ffi.dialogManager.loadMobileActionsOverlayVisible();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       // Session option should be set after models.dart/FFI.start
@@ -672,10 +679,14 @@ class _RemotePageState extends State<RemotePage>
     }
     paints.add(
       Positioned(
-        top: 10,
-        right: 10,
-        child: _buildRawTouchAndPointerRegion(
-            QualityMonitor(_ffi.qualityMonitorModel), null, null),
+        bottom: 12,
+        right: 12,
+        child: IgnorePointer(
+          child: QualityMonitor(
+            _ffi.qualityMonitorModel,
+            startedAt: widget.toolbarState.sessionStartedAt,
+          ),
+        ),
       ),
     );
     return Stack(

@@ -407,6 +407,8 @@ class InputModel {
 
   final WeakReference<FFI> parent;
   String keyboardMode = '';
+  VoidCallback? onToggleToolbarShortcut;
+  final Set<PhysicalKeyboardKey> _consumedWindowShortcutKeys = {};
 
   // keyboard
   var shift = false;
@@ -735,7 +737,69 @@ class InputModel {
     }
   }
 
+  bool _tryHandleBuiltInWindowRawShortcut(RawKeyEvent e) {
+    final physical = e.physicalKey;
+    if (e is RawKeyUpEvent) {
+      return _consumedWindowShortcutKeys.remove(physical);
+    }
+    if (e is! RawKeyDownEvent) return false;
+    if (e.repeat) {
+      return _consumedWindowShortcutKeys.contains(physical);
+    }
+    final isMacHost = defaultTargetPlatform == TargetPlatform.macOS ||
+        defaultTargetPlatform == TargetPlatform.iOS;
+    final primaryDown = isMacHost ? e.isMetaPressed : e.isControlPressed;
+    final otherPrimaryDown = isMacHost ? e.isControlPressed : e.isMetaPressed;
+    if (!primaryDown || !e.isAltPressed || e.isShiftPressed || otherPrimaryDown) {
+      return false;
+    }
+    if (physical == PhysicalKeyboardKey.keyF) {
+      _consumedWindowShortcutKeys.add(physical);
+      stateGlobal.setFullscreen(!stateGlobal.fullscreen.value);
+      return true;
+    }
+    if (physical == PhysicalKeyboardKey.keyG) {
+      _consumedWindowShortcutKeys.add(physical);
+      onToggleToolbarShortcut?.call();
+      return true;
+    }
+    return false;
+  }
+
+  bool _tryHandleBuiltInWindowKeyShortcut(KeyEvent e) {
+    final physical = e.physicalKey;
+    if (e is KeyUpEvent) {
+      return _consumedWindowShortcutKeys.remove(physical);
+    }
+    if (e is KeyRepeatEvent) {
+      return _consumedWindowShortcutKeys.contains(physical);
+    }
+    if (e is! KeyDownEvent) return false;
+    final hw = HardwareKeyboard.instance;
+    final isMacHost = defaultTargetPlatform == TargetPlatform.macOS ||
+        defaultTargetPlatform == TargetPlatform.iOS;
+    final primaryDown = isMacHost ? hw.isMetaPressed : hw.isControlPressed;
+    final otherPrimaryDown = isMacHost ? hw.isControlPressed : hw.isMetaPressed;
+    if (!primaryDown || !hw.isAltPressed || hw.isShiftPressed || otherPrimaryDown) {
+      return false;
+    }
+    if (physical == PhysicalKeyboardKey.keyF) {
+      _consumedWindowShortcutKeys.add(physical);
+      stateGlobal.setFullscreen(!stateGlobal.fullscreen.value);
+      return true;
+    }
+    if (physical == PhysicalKeyboardKey.keyG) {
+      _consumedWindowShortcutKeys.add(physical);
+      onToggleToolbarShortcut?.call();
+      return true;
+    }
+    return false;
+  }
+
   KeyEventResult handleRawKeyEvent(RawKeyEvent e) {
+    if ((isDesktop || isWeb) && _tryHandleBuiltInWindowRawShortcut(e)) {
+      return KeyEventResult.handled;
+    }
     if (isViewOnly) return KeyEventResult.handled;
     if (isViewCamera) return KeyEventResult.handled;
     if (!isInputSourceFlutter) {
@@ -821,6 +885,9 @@ class InputModel {
   }
 
   KeyEventResult handleKeyEvent(KeyEvent e) {
+    if ((isDesktop || isWeb) && _tryHandleBuiltInWindowKeyShortcut(e)) {
+      return KeyEventResult.handled;
+    }
     if (isViewOnly) return KeyEventResult.handled;
     if (isViewCamera) return KeyEventResult.handled;
     if (!isInputSourceFlutter) {

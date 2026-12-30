@@ -1,10 +1,11 @@
-import 'package:auto_size_text/auto_size_text.dart';
+import 'dart:async';
+import 'dart:ui' as ui;
+
 import 'package:debounce_throttle/debounce_throttle.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
-import 'package:provider/provider.dart';
 
 import '../../consts.dart';
 import '../../desktop/widgets/tabbar_widget.dart';
@@ -558,58 +559,144 @@ class IOSDraggableState extends State<IOSDraggable> {
   }
 }
 
-class QualityMonitor extends StatelessWidget {
+class QualityMonitor extends StatefulWidget {
   final QualityMonitorModel qualityMonitorModel;
-  QualityMonitor(this.qualityMonitorModel);
+  final DateTime? startedAt;
+  const QualityMonitor(
+    this.qualityMonitorModel, {
+    Key? key,
+    this.startedAt,
+  }) : super(key: key);
 
-  Widget _row(String info, String? value, {Color? rightColor}) {
-    return Row(
-      children: [
-        Expanded(
-            flex: 8,
-            child: AutoSizeText(info,
-                style: TextStyle(color: Color.fromARGB(255, 210, 210, 210)),
-                textAlign: TextAlign.right,
-                maxLines: 1)),
-        Spacer(flex: 1),
-        Expanded(
-            flex: 8,
-            child: AutoSizeText(value ?? '',
-                style: TextStyle(color: rightColor ?? Colors.white),
-                maxLines: 1)),
-      ],
+  @override
+  State<QualityMonitor> createState() => _QualityMonitorState();
+}
+
+class _QualityMonitorState extends State<QualityMonitor> {
+  Timer? _elapsedTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.qualityMonitorModel.addListener(_onModelChanged);
+    _syncTimer();
+  }
+
+  @override
+  void didUpdateWidget(covariant QualityMonitor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.qualityMonitorModel != widget.qualityMonitorModel) {
+      oldWidget.qualityMonitorModel.removeListener(_onModelChanged);
+      widget.qualityMonitorModel.addListener(_onModelChanged);
+    }
+    _syncTimer();
+  }
+
+  void _onModelChanged() {
+    _syncTimer();
+    if (mounted) setState(() {});
+  }
+
+  void _syncTimer() {
+    if (widget.qualityMonitorModel.show && widget.startedAt != null) {
+      _elapsedTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() {});
+      });
+    } else {
+      _elapsedTimer?.cancel();
+      _elapsedTimer = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _elapsedTimer?.cancel();
+    widget.qualityMonitorModel.removeListener(_onModelChanged);
+    super.dispose();
+  }
+
+  String _formatDuration(Duration d) {
+    final totalSeconds = d.inSeconds < 0 ? 0 : d.inSeconds;
+    final hours = (totalSeconds ~/ 3600).toString().padLeft(2, '0');
+    final minutes = ((totalSeconds % 3600) ~/ 60).toString().padLeft(2, '0');
+    final seconds = (totalSeconds % 60).toString().padLeft(2, '0');
+    return '$hours:$minutes:$seconds';
+  }
+
+  Color _delayColor(int? delayMs) {
+    if (delayMs == null) return const Color(0xFF94A3B8);
+    if (delayMs <= 50) return const Color(0xFF34D399);
+    if (delayMs <= 150) return const Color(0xFFFBBF24);
+    return const Color(0xFFF87171);
+  }
+
+  Widget _line(String text, {Color? color}) {
+    return Text(
+      text,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        color: color ?? const Color(0xFFE2E8F0),
+        fontSize: 11,
+        height: 1.4,
+        fontWeight: FontWeight.w500,
+        fontFeatures: const [ui.FontFeature.tabularFigures()],
+      ),
     );
   }
 
   @override
-  Widget build(BuildContext context) => ChangeNotifierProvider.value(
-      value: qualityMonitorModel,
-      child: Consumer<QualityMonitorModel>(
-          builder: (context, qualityMonitorModel, child) => qualityMonitorModel
-                  .show
-              ? Container(
-                  constraints: BoxConstraints(maxWidth: 200),
-                  padding: const EdgeInsets.all(8),
-                  color: MyTheme.canvasColor.withAlpha(150),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _row("Speed", qualityMonitorModel.data.speed ?? '-'),
-                      _row("FPS", qualityMonitorModel.data.fps ?? '-'),
-                      // let delay be 0 if fps is 0
-                      _row(
-                          "Delay",
-                          "${qualityMonitorModel.data.delay == null ? '-' : (qualityMonitorModel.data.fps ?? "").replaceAll(' ', '').replaceAll('0', '').isEmpty ? 0 : qualityMonitorModel.data.delay}ms",
-                          rightColor: Colors.green),
-                      _row("Target Bitrate",
-                          "${qualityMonitorModel.data.targetBitrate ?? '-'}kb"),
-                      _row(
-                          "Codec", qualityMonitorModel.data.codecFormat ?? '-'),
-                      _row("Chroma", qualityMonitorModel.data.chroma ?? '-'),
-                    ],
-                  ),
-                )
-              : const SizedBox.shrink()));
+  Widget build(BuildContext context) {
+    final model = widget.qualityMonitorModel;
+    if (!model.show) {
+      return const SizedBox.shrink();
+    }
+    final data = model.data;
+    final rawFps = data.fps?.trim() ?? '';
+    final fpsZero = rawFps.replaceAll(' ', '').replaceAll('0', '').isEmpty;
+    final rawDelay = data.delay?.trim();
+    final parsedDelay = rawDelay != null ? int.tryParse(rawDelay) : null;
+    final effectiveDelay = parsedDelay == null ? null : (fpsZero ? 0 : parsedDelay);
+    final delayText = effectiveDelay == null ? '-' : '$effectiveDelay ms';
+    final speed = data.speed?.trim();
+    final codec = data.codecFormat?.trim();
+    final bitrate = data.targetBitrate?.trim();
+    final chroma = data.chroma?.trim();
+    final elapsed = widget.startedAt != null
+        ? _formatDuration(DateTime.now().difference(widget.startedAt!))
+        : null;
+
+    final codecParts = <String>[
+      if (codec != null && codec.isNotEmpty) codec,
+      if (chroma != null && chroma.isNotEmpty) chroma,
+      if (bitrate != null && bitrate.isNotEmpty) '${bitrate}kb',
+    ];
+
+    return Container(
+      constraints: const BoxConstraints(minWidth: 110, maxWidth: 185),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: const Color(0xB80B1220),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: Colors.white.withOpacity(0.10),
+          width: 0.8,
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (elapsed != null) _line(elapsed, color: const Color(0xFFF8FAFC)),
+          _line(rawFps.isNotEmpty ? '$rawFps fps' : '- fps'),
+          if (speed != null && speed.isNotEmpty) _line(speed),
+          _line(delayText, color: _delayColor(effectiveDelay)),
+          if (codecParts.isNotEmpty)
+            _line(codecParts.join(' · '), color: const Color(0xFF94A3B8)),
+        ],
+      ),
+    );
+  }
 }
 
 class BlockableOverlayState extends OverlayKeyState {
