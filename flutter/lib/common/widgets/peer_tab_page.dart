@@ -118,27 +118,22 @@ class _PeerTabPageState extends State<PeerTabPage>
       children: [
         Obx(() {
           final isPortrait = stateGlobal.isPortrait.isTrue;
-          if (isPortrait || model.multiSelectionMode) {
+          if (isPortrait) {
             return SizedBox(
-              height: isPortrait ? 32 : 36,
+              height: 32,
               child: Container(
-                padding: isPortrait
-                    ? const EdgeInsets.symmetric(horizontal: 2)
-                    : null,
+                padding: const EdgeInsets.symmetric(horizontal: 2),
                 child: selectionWrap(Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     Expanded(
                         child: visibleContextMenuListener(
                             _createSwitchBar(context))),
-                    if (isPortrait)
-                      ..._portraitRightActions(context)
-                    else
-                      ..._landscapeRightActions(context)
+                    ..._portraitRightActions(context),
                   ],
                 )),
               ),
-            ).paddingOnly(right: isPortrait ? 0 : 4);
+            );
           }
           return LayoutBuilder(
             builder: (context, constraints) {
@@ -147,17 +142,20 @@ class _PeerTabPageState extends State<PeerTabPage>
               if (singleRow) {
                 return SizedBox(
                   height: 36,
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      Expanded(
-                        child: visibleContextMenuListener(
-                          _createSwitchBar(context, rightPadding: 10),
+                  child: model.multiSelectionMode
+                      ? createMultiSelectionBar(model)
+                      : Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(
+                              child: visibleContextMenuListener(
+                                _createSwitchBar(context, rightPadding: 10),
+                              ),
+                            ),
+                            ..._landscapeRightActions(context,
+                                searchWidth: 184),
+                          ],
                         ),
-                      ),
-                      ..._landscapeRightActions(context, searchWidth: 184),
-                    ],
-                  ),
                 ).paddingOnly(right: 4);
               }
               return Column(
@@ -166,30 +164,39 @@ class _PeerTabPageState extends State<PeerTabPage>
                 children: [
                   SizedBox(
                     height: 34,
-                    child: visibleContextMenuListener(
-                      _createSwitchBar(context, rightPadding: 0),
+                    child: IgnorePointer(
+                      ignoring: model.multiSelectionMode,
+                      child: Opacity(
+                        opacity: model.multiSelectionMode ? 0.55 : 1.0,
+                        child: visibleContextMenuListener(
+                          _createSwitchBar(context, rightPadding: 0),
+                        ),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 6),
                   SizedBox(
                     height: 34,
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Expanded(
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 260),
-                              child: const PeerSearchBar(width: null),
-                            ),
+                    child: model.multiSelectionMode
+                        ? createMultiSelectionBar(model)
+                        : Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Expanded(
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: ConstrainedBox(
+                                    constraints:
+                                        const BoxConstraints(maxWidth: 260),
+                                    child: const PeerSearchBar(width: null),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              ..._landscapeRightActions(context,
+                                  includeSearch: false),
+                            ],
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        ..._landscapeRightActions(context,
-                            includeSearch: false),
-                      ],
-                    ),
                   ),
                 ],
               ).paddingOnly(right: 4);
