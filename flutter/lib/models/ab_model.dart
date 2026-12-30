@@ -2004,10 +2004,20 @@ String _jsonDecodeActionResp(http.Response resp) {
   if (resp.statusCode == 200 && resp.body.isEmpty) {
     // ok
   } else {
+    var decodedJsonOk = false;
     try {
-      errMsg = jsonDecode(resp.body)['error'].toString();
+      final decoded = jsonDecode(resp.body);
+      if (decoded is Map) {
+        final err = decoded['error'];
+        if (err != null && err.toString().isNotEmpty) {
+          errMsg = err.toString();
+        } else if (resp.statusCode == 200) {
+          // Treat HTTP 200 JSON responses without an `error` field (e.g. `{}`) as success.
+          decodedJsonOk = true;
+        }
+      }
     } catch (_) {}
-    if (errMsg.isEmpty) {
+    if (!decodedJsonOk && errMsg.isEmpty) {
       if (resp.statusCode != 200) {
         errMsg = 'HTTP ${resp.statusCode}';
       }

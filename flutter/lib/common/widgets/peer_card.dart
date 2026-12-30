@@ -54,19 +54,28 @@ class _PeerCardState extends State<_PeerCard>
   final double _tileRadius = 9;
   final RxBool _hovered = false.obs;
 
-  Color _platformAccent(String platform, bool isDark) {
-    switch (platform) {
-      case kPeerPlatformWindows:
-        return isDark ? const Color(0xFF4C9AFF) : const Color(0xFF2B7DE9);
-      case kPeerPlatformLinux:
-        return isDark ? const Color(0xFFF59E0B) : const Color(0xFFD97706);
-      case kPeerPlatformMacOS:
-        return isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
-      case kPeerPlatformAndroid:
-        return isDark ? const Color(0xFF34D399) : const Color(0xFF10B981);
-      default:
-        return isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+  Color _peerBadgeColor(Peer peer, bool isDark) {
+    final normalized = normalizePeerPlatform(peer.platform);
+    final raw = str2color('${peer.id}$normalized', 0xFF);
+    final hsl = HSLColor.fromColor(raw);
+    final saturation = hsl.saturation.clamp(0.42, 0.68).toDouble();
+    final lightness =
+        (isDark ? hsl.lightness.clamp(0.40, 0.52) : hsl.lightness.clamp(0.48, 0.60))
+            .toDouble();
+    return hsl
+        .withSaturation(saturation)
+        .withLightness(lightness)
+        .toColor();
+  }
+
+  String _formatPlatformFooter(String platform) {
+    final trimmed = platform.trim();
+    if (trimmed.isEmpty) return '';
+    final sep = trimmed.indexOf(' / ');
+    if (sep >= 0 && sep + 3 < trimmed.length) {
+      return trimmed.substring(sep + 3).trim();
     }
+    return normalizePeerPlatform(trimmed);
   }
 
   @override
@@ -130,24 +139,24 @@ class _PeerCardState extends State<_PeerCard>
 
   Widget _buildPlatformBadge(
       Peer peer, bool isDark, double boxSize, double iconSize, double radius) {
-    final accent = _platformAccent(peer.platform, isDark);
+    final badgeBg = _peerBadgeColor(peer, isDark);
     return Container(
       width: boxSize,
       height: boxSize,
       decoration: BoxDecoration(
-        color: accent.withOpacity(isDark ? 0.16 : 0.11),
+        color: badgeBg,
         borderRadius: BorderRadius.circular(radius),
       ),
       alignment: Alignment.center,
       child: Stack(
         alignment: Alignment.center,
         children: [
-          getPlatformImage(peer.platform, size: iconSize, color: accent),
+          getPlatformImage(peer.platform, size: iconSize, color: Colors.white),
           if (_shouldBuildPasswordIcon(peer))
-            Positioned(
+            const Positioned(
               top: 2,
               right: 2,
-              child: Icon(Icons.key_rounded, size: 9, color: accent),
+              child: Icon(Icons.key_rounded, size: 9, color: Colors.white),
             ),
         ],
       ),
@@ -264,9 +273,9 @@ class _PeerCardState extends State<_PeerCard>
           _buildPlatformBadge(
             peer,
             isDark,
-            isPortrait ? 44 : 30,
-            isPortrait ? 24 : 16,
-            isPortrait ? 10 : 7,
+            isPortrait ? 44 : 34,
+            isPortrait ? 24 : 18,
+            isPortrait ? 10 : 8,
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -415,7 +424,7 @@ class _PeerCardState extends State<_PeerCard>
         : (showNote ? peer.note : '');
     final footerLabel = peer.alias.isNotEmpty
         ? formatID(peer.id)
-        : (peer.platform.isNotEmpty ? peer.platform : '');
+        : _formatPlatformFooter(peer.platform);
 
     return Tooltip(
       message: peer.tags.isNotEmpty
@@ -459,35 +468,43 @@ class _PeerCardState extends State<_PeerCard>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _buildPlatformBadge(peer, isDark, 32, 18, 8),
+                  _buildPlatformBadge(peer, isDark, 36, 20, 9),
                   const Spacer(),
                   if (colors.isNotEmpty)
                     Padding(
-                      padding: const EdgeInsets.only(right: 8),
+                      padding: const EdgeInsets.only(top: 2, right: 2),
                       child: CustomPaint(
-                        painter: TagPainter(radius: 3.5, colors: colors),
+                        size: const Size(0, 8),
+                        painter: TagPainter(radius: 4, colors: colors),
                       ),
                     ),
-                  getOnline(0, peer.online),
                 ],
               ),
               const SizedBox(height: 8),
-              Tooltip(
-                message: primaryTitle,
-                waitDuration: const Duration(seconds: 1),
-                child: Text(
-                  primaryTitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: titleColor,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  getOnline(6, peer.online),
+                  Expanded(
+                    child: Tooltip(
+                      message: primaryTitle,
+                      waitDuration: const Duration(seconds: 1),
+                      child: Text(
+                        primaryTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: titleColor,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
                   ),
-                ),
+                ],
               ),
               const SizedBox(height: 2),
               Tooltip(
