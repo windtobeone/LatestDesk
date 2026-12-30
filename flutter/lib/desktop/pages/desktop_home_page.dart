@@ -1,13 +1,15 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:auto_size_text/auto_size_text.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/widgets/animated_rotation_widget.dart';
 import 'package:flutter_hbb/common/widgets/custom_password.dart';
+import 'package:flutter_hbb/common/widgets/login.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/connection_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
@@ -23,8 +25,40 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
-import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import '../widgets/button.dart';
+
+class _HomePalette {
+  final bool isDark;
+  final bool hasBgImage;
+
+  const _HomePalette({required this.isDark, required this.hasBgImage});
+
+  Color get primary =>
+      isDark ? const Color(0xFF4C9AFF) : const Color(0xFF2B7DE9);
+  Color get primarySoft => primary.withOpacity(isDark ? 0.16 : 0.10);
+  Color get sidebarBg =>
+      isDark ? const Color(0xFF1A1E26) : const Color(0xFFF7F9FC);
+  Color get cardBg => hasBgImage
+      ? (isDark
+          ? const Color(0xFF222834).withOpacity(0.84)
+          : Colors.white.withOpacity(0.88))
+      : (isDark ? const Color(0xFF222834) : Colors.white);
+  Color get inputBg => hasBgImage
+      ? (isDark
+          ? const Color(0xFF161A22).withOpacity(0.86)
+          : const Color(0xFFF2F5FA).withOpacity(0.92))
+      : (isDark ? const Color(0xFF161A22) : const Color(0xFFF2F5FA));
+  Color get border =>
+      isDark ? const Color(0xFF2F3747) : const Color(0xFFE3E8F1);
+  Color get divider =>
+      isDark ? const Color(0xFF2A3140) : const Color(0xFFEAEFF7);
+  Color get textPrimary =>
+      isDark ? const Color(0xFFF3F4F6) : const Color(0xFF111827);
+  Color get textSecondary =>
+      isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+  Color get textMuted =>
+      isDark ? const Color(0xFF6B7280) : const Color(0xFF9CA3AF);
+}
 
 class DesktopHomePage extends StatefulWidget {
   const DesktopHomePage({Key? key}) : super(key: key);
@@ -54,7 +88,6 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   Timer? _updateTimer;
   bool isCardClosed = false;
 
-  final RxBool _editHover = false.obs;
   final RxBool _block = false.obs;
 
   final GlobalKey _childKey = GlobalKey();
@@ -64,12 +97,15 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     super.build(context);
     final isIncomingOnly = bind.isIncomingOnly();
     final bgImage = getDiyBackgroundImage();
-    
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final palette = _HomePalette(isDark: isDark, hasBgImage: bgImage != null);
+
     final rowChild = Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        buildLeftPane(context),
-        if (!isIncomingOnly) const VerticalDivider(width: 1),
+        buildLeftPane(context, palette),
+        if (!isIncomingOnly)
+          VerticalDivider(width: 1, thickness: 1, color: palette.divider),
         if (!isIncomingOnly) Expanded(child: buildRightPane(context)),
       ],
     );
@@ -85,9 +121,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         block: _block, mask: true, use: canBeBlocked, child: child);
   }
 
-  Widget buildLeftPane(BuildContext context) {
+  Widget buildLeftPane(BuildContext context, _HomePalette palette) {
     final isIncomingOnly = bind.isIncomingOnly();
     final isOutgoingOnly = bind.isOutgoingOnly();
+    final bgImage = getDiyBackgroundImage();
+
     final children = <Widget>[
       if (!isOutgoingOnly) buildPresetPasswordWarning(),
       if (bind.isCustomClient())
@@ -99,10 +137,13 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         alignment: Alignment.center,
         child: loadLogo(),
       ),
-      buildTip(context),
-      if (!isOutgoingOnly) buildIDBoard(context),
-      if (!isOutgoingOnly) buildPasswordBoard(context),
-      if (!isIncomingOnly) buildControlRemotePanel(context),
+      if (!bind.isDisableAccount() && !isIncomingOnly)
+        buildAccountCard(context, palette),
+      if (!isOutgoingOnly)
+        buildMyDeviceCard(context, palette)
+      else
+        buildOutgoingOnlyTip(context, palette),
+      if (!isIncomingOnly) buildControlRemotePanel(context, palette),
       FutureBuilder<Widget>(
         future: Future.value(
             Obx(() => buildHelpCards(stateGlobal.updateUrl.value))),
@@ -110,7 +151,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           if (data.hasData) {
             if (isIncomingOnly) {
               if (isInHomePage()) {
-                Future.delayed(Duration(milliseconds: 300), () {
+                Future.delayed(const Duration(milliseconds: 300), () {
                   _updateWindowSize();
                 });
               }
@@ -122,104 +163,342 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         },
       ),
     ];
+
     if (isIncomingOnly) {
       children.addAll([
-        Divider(),
+        Divider(height: 16, thickness: 1, color: palette.divider),
         OnlineStatusWidget(
           onSvcStatusChanged: () {
             if (isInHomePage()) {
-              Future.delayed(Duration(milliseconds: 300), () {
+              Future.delayed(const Duration(milliseconds: 300), () {
                 _updateWindowSize();
               });
             }
           },
-        ).marginOnly(bottom: 6, right: 6)
-      ]);
-    } else {
-      // 🛡️ 状态栏：就绪指示与锁头图标，紧贴左侧面板底部
-      children.addAll([
-        const Divider(),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              const Expanded(
-                child: OnlineStatusWidget(),
-              ),
-              Icon(
-                Icons.lock_outline,
-                size: 16,
-                color: Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.4),
-              ).paddingOnly(right: 16),
-            ],
-          ),
-        ),
+        ).marginOnly(bottom: 6, right: 6),
       ]);
     }
-    final textColor = Theme.of(context).textTheme.titleLarge?.color;
-    final bgImage = getDiyBackgroundImage();
-    final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    final stackChild = Stack(
+    final paneChild = Column(
       children: [
-        Column(
-          children: [
-            Expanded(
-              child: SingleChildScrollView(
-                controller: _leftPaneScrollController,
-                child: Column(
-                  key: _childKey,
-                  children: children,
-                ),
-              ),
+        Expanded(
+          child: SingleChildScrollView(
+            controller: _leftPaneScrollController,
+            child: Column(
+              key: _childKey,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children,
             ),
-          ],
+          ),
         ),
-        if (isOutgoingOnly)
-          Positioned(
-            bottom: 6,
-            left: 12,
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: InkWell(
-                child: Obx(
-                  () => Icon(
-                    Icons.settings,
-                    color: _editHover.value
-                        ? textColor
-                        : Colors.grey.withOpacity(0.5),
-                    size: 22,
-                  ),
-                ),
-                onTap: () => {
-                  if (DesktopSettingPage.tabKeys.isNotEmpty)
-                    {
-                      DesktopSettingPage.switch2page(
-                          DesktopSettingPage.tabKeys[0])
-                    }
-                },
-                onHover: (value) => _editHover.value = value,
-              ),
-            ),
-          )
+        if (!isIncomingOnly) buildBottomStatusBar(context, palette),
       ],
     );
 
     return ChangeNotifierProvider.value(
       value: gFFI.serverModel,
       child: Container(
-        width: 280.0, // 刚性拓宽以兼容控制输入与按钮
-        color: bgImage != null ? Colors.transparent : Theme.of(context).colorScheme.background,
+        width: 280.0,
+        color: bgImage != null ? Colors.transparent : palette.sidebarBg,
         child: bgImage != null
             ? buildGlassPane(
-                child: stackChild,
-                isDark: isDark,
+                child: paneChild,
+                isDark: palette.isDark,
                 opacity: 0.85,
               )
-            : stackChild,
+            : paneChild,
       ),
+    );
+  }
+
+  Widget buildBottomStatusBar(BuildContext context, _HomePalette palette) {
+    return Container(
+      decoration: BoxDecoration(
+        border: Border(
+          top: BorderSide(color: palette.divider, width: 1),
+        ),
+      ),
+      padding: const EdgeInsets.only(right: 10),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            const Expanded(
+              child: OnlineStatusWidget(),
+            ),
+            Tooltip(
+              message: translate('End-to-end encrypted'),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Icon(
+                  Icons.verified_user_outlined,
+                  size: 15,
+                  color: palette.textMuted,
+                ),
+              ),
+            ),
+            if (!bind.isDisableSettings()) ...[
+              const SizedBox(width: 2),
+              Tooltip(
+                message: translate('Settings'),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: DesktopTabPage.onAddSetting,
+                  child: Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: Icon(
+                      Icons.settings_outlined,
+                      size: 17,
+                      color: palette.textSecondary,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget buildAccountCard(BuildContext context, _HomePalette palette) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
+      child: Obx(() {
+        final userName = gFFI.userModel.userName.value;
+        final isLoggedIn = userName.isNotEmpty;
+        if (!isLoggedIn) {
+          return Material(
+            color: palette.hasBgImage
+                ? palette.cardBg
+                : (palette.isDark
+                    ? palette.primary.withOpacity(0.10)
+                    : palette.primary.withOpacity(0.05)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+              side: BorderSide(
+                color: palette.primary.withOpacity(palette.isDark ? 0.35 : 0.25),
+                width: 1,
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => loginDialog(),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: palette.primarySoft,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.person_outline_rounded,
+                        size: 19,
+                        color: palette.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            translate('Not logged in'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: palette.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 1),
+                          Text(
+                            translate('Sign in to sync address book'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: palette.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    ElevatedButton(
+                      onPressed: () => loginDialog(),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: palette.primary,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        shadowColor: Colors.transparent,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 0),
+                        minimumSize: const Size(0, 30),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(7),
+                        ),
+                      ),
+                      child: Text(
+                        translate('Login'),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+
+        final displayName = gFFI.userModel.displayNameOrUserName;
+        final resolvedAvatar =
+            bind.mainResolveAvatarUrl(avatar: gFFI.userModel.avatar.value);
+        final avatarWidget = buildAvatarWidget(
+              avatar: resolvedAvatar,
+              size: 34,
+              fallback: _buildInitialAvatar(displayName, palette),
+            ) ??
+            _buildInitialAvatar(displayName, palette);
+        final canOpenAccountSettings = !bind.isDisableSettings();
+
+        return Container(
+          decoration: BoxDecoration(
+            color: palette.cardBg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: palette.border, width: 1),
+            boxShadow: palette.isDark
+                ? null
+                : [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(0.025),
+                      blurRadius: 6,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Row(
+            children: [
+              Expanded(
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap: canOpenAccountSettings
+                        ? () => DesktopSettingPage.switch2page(
+                            SettingsTabKey.account)
+                        : null,
+                    child: Tooltip(
+                      message: canOpenAccountSettings
+                          ? translate('Account')
+                          : displayName,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 9, 6, 9),
+                        child: Row(
+                          children: [
+                            avatarWidget,
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    displayName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: palette.textPrimary,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 1),
+                                  Text(
+                                    '@$userName',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: palette.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: Tooltip(
+                    message: translate('Logout'),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: logOutConfirmDialog,
+                      child: Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Icon(
+                          Icons.logout_rounded,
+                          size: 16,
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      }),
+    );
+  }
+
+  Widget _buildInitialAvatar(String name, _HomePalette palette) {
+    final trimmed = name.trim();
+    final initial =
+        trimmed.isNotEmpty ? String.fromCharCode(trimmed.runes.first).toUpperCase() : '';
+    return Container(
+      width: 34,
+      height: 34,
+      decoration: BoxDecoration(
+        color: palette.primarySoft,
+        shape: BoxShape.circle,
+      ),
+      alignment: Alignment.center,
+      child: initial.isNotEmpty
+          ? Text(
+              initial,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: palette.primary,
+              ),
+            )
+          : Icon(
+              Icons.person_rounded,
+              size: 18,
+              color: palette.primary,
+            ),
     );
   }
 
@@ -227,251 +506,260 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final bgImage = getDiyBackgroundImage();
     return Container(
-      color: bgImage != null ? Colors.transparent : Theme.of(context).scaffoldBackgroundColor,
+      color: bgImage != null
+          ? Colors.transparent
+          : Theme.of(context).scaffoldBackgroundColor,
       child: bgImage != null
           ? buildGlassPane(
-              child: ConnectionPage(),
+              child: const ConnectionPage(),
               isDark: isDark,
               opacity: 0.7,
             )
-          : ConnectionPage(),
+          : const ConnectionPage(),
     );
   }
 
-  buildIDBoard(BuildContext context) {
-    final model = gFFI.serverModel;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Container(
-      margin: const EdgeInsets.only(left: 20, right: 16, top: 8),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF28364C) : const Color(0xFFD4E4FC),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                translate("ID"),
-                style: TextStyle(
-                  fontSize: 13,
-                  color: Theme.of(context)
-                      .textTheme
-                      .titleLarge
-                      ?.color
-                      ?.withOpacity(0.5),
-                ),
-              ),
-              buildPopupMenu(context),
-            ],
-          ),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: GestureDetector(
-                  onDoubleTap: () {
-                    Clipboard.setData(ClipboardData(text: model.serverId.text));
-                    showToast(translate("Copied"));
-                  },
-                  child: TextFormField(
-                    controller: model.serverId,
-                    readOnly: true,
-                    decoration: const InputDecoration(
-                      border: InputBorder.none,
-                      contentPadding: EdgeInsets.zero,
-                      isDense: true,
-                      filled: false,
-                      fillColor: Colors.transparent,
-                    ),
-                    style: const TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ).workaroundFreezeLinuxMint(),
-                ),
-              ),
-              IconButton(
-                icon: const Icon(Icons.copy_all, size: 18, color: Colors.grey),
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: model.serverId.text));
-                  showToast(translate("Copied"));
-                },
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
+  Widget buildMyDeviceCard(BuildContext context, _HomePalette palette) {
+    return Consumer<ServerModel>(
+      builder: (context, model, child) {
+        final showOneTime = model.approveMode != 'click' &&
+            model.verificationMethod != kUsePermanentPassword;
+        final isIncomingOnly = bind.isIncomingOnly();
 
-  Widget buildPopupMenu(BuildContext context) {
-    final textColor = Theme.of(context).textTheme.titleLarge?.color;
-    RxBool hover = false.obs;
-    return InkWell(
-      onTap: DesktopTabPage.onAddSetting,
-      child: Tooltip(
-        message: translate('Settings'),
-        child: Obx(
-          () => CircleAvatar(
-            radius: 15,
-            backgroundColor: hover.value
-                ? Theme.of(context).scaffoldBackgroundColor.withOpacity(0.5)
-                : Colors.transparent,
-            child: Icon(
-              Icons.more_vert_outlined,
-              size: 20,
-              color: hover.value ? textColor : textColor?.withOpacity(0.5),
-            ),
-          ),
-        ),
-      ),
-      onHover: (value) => hover.value = value,
-    );
-  }
+        void copyId() {
+          Clipboard.setData(ClipboardData(text: model.serverId.text));
+          showToast(translate("Copied"));
+        }
 
-  buildPasswordBoard(BuildContext context) {
-    return ChangeNotifierProvider.value(
-        value: gFFI.serverModel,
-        child: Consumer<ServerModel>(
-          builder: (context, model, child) {
-            return buildPasswordBoard2(context, model);
-          },
-        ));
-  }
+        void copyPasswd() {
+          if (showOneTime) {
+            Clipboard.setData(ClipboardData(text: model.serverPasswd.text));
+            showToast(translate("Copied"));
+          }
+        }
 
-  buildPasswordBoard2(BuildContext context, ServerModel model) {
-    RxBool refreshHover = false.obs;
-    RxBool editHover = false.obs;
-    final textColor = Theme.of(context).textTheme.titleLarge?.color;
-    final showOneTime = model.approveMode != 'click' &&
-        model.verificationMethod != kUsePermanentPassword;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Container(
-      margin: const EdgeInsets.only(left: 20, right: 16, top: 10, bottom: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF28364C) : const Color(0xFFD4E4FC),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          AutoSizeText(
-            translate("One-time Password"),
-            style: TextStyle(
-                fontSize: 13, color: textColor?.withOpacity(0.5)),
-            maxLines: 1,
-          ),
-          Row(
-            children: [
-              Expanded(
-                child: GestureDetector(
-                  onDoubleTap: () {
-                    if (showOneTime) {
-                      Clipboard.setData(
-                          ClipboardData(text: model.serverPasswd.text));
-                      showToast(translate("Copied"));
-                    }
-                  },
-                  child: TextFormField(
-                    controller: model.serverPasswd,
-                    readOnly: true,
-                    decoration: const InputDecoration(
-                      border: InputBorder.none,
-                      contentPadding: EdgeInsets.zero,
-                      isDense: true,
-                      filled: false,
-                      fillColor: Colors.transparent,
+        return Container(
+          margin: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+          padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+          decoration: BoxDecoration(
+            color: palette.cardBg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: palette.border, width: 1),
+            boxShadow: palette.isDark
+                ? null
+                : [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(0.025),
+                      blurRadius: 6,
+                      offset: const Offset(0, 2),
                     ),
-                    style: const TextStyle(fontSize: 15),
-                  ).workaroundFreezeLinuxMint(),
-                ),
-              ),
-              if (showOneTime)
-                AnimatedRotationWidget(
-                  onPressed: () => bind.mainUpdateTemporaryPassword(),
-                  child: Tooltip(
-                    message: translate('Refresh Password'),
-                    child: Obx(() => RotatedBox(
-                        quarterTurns: 2,
-                        child: Icon(
-                          Icons.refresh,
-                          color: refreshHover.value
-                              ? textColor
-                              : textColor?.withOpacity(0.5),
-                          size: 20,
-                        ))),
+                  ],
+          ),
+          child: Material(
+            type: MaterialType.transparency,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.computer_rounded,
+                    size: 14,
+                    color: palette.primary,
                   ),
-                  onHover: (value) => refreshHover.value = value,
-                ).marginOnly(right: 8),
-              if (!bind.isDisableSettings())
-                InkWell(
-                  child: Tooltip(
-                    message: translate('Change Password'),
-                    child: Obx(
-                      () => Icon(
-                        Icons.edit,
-                        color: editHover.value
-                            ? textColor
-                            : textColor?.withOpacity(0.5),
-                        size: 20,
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      translate("Your Desktop"),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: palette.textSecondary,
                       ),
                     ),
                   ),
-                  onTap: () => DesktopSettingPage.switch2page(
-                      SettingsTabKey.safety),
-                  onHover: (value) => editHover.value = value,
+                  Tooltip(
+                    message: translate("desk_tip"),
+                    child: Icon(
+                      Icons.info_outline_rounded,
+                      size: 14,
+                      color: palette.textMuted,
+                    ),
+                  ),
+                  if (isIncomingOnly && !bind.isDisableSettings()) ...[
+                    const SizedBox(width: 4),
+                    Tooltip(
+                      message: translate('Settings'),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: DesktopTabPage.onAddSetting,
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(
+                            Icons.settings_outlined,
+                            size: 16,
+                            color: palette.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: GestureDetector(
+                      onDoubleTap: copyId,
+                      child: TextFormField(
+                        controller: model.serverId,
+                        readOnly: true,
+                        decoration: const InputDecoration(
+                          border: InputBorder.none,
+                          contentPadding: EdgeInsets.zero,
+                          isDense: true,
+                          filled: false,
+                          fillColor: Colors.transparent,
+                        ),
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.6,
+                          color: palette.textPrimary,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ).workaroundFreezeLinuxMint(),
+                    ),
+                  ),
+                  Tooltip(
+                    message: translate('Copy'),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: copyId,
+                      child: Padding(
+                        padding: const EdgeInsets.all(5),
+                        child: Icon(
+                          Icons.copy_rounded,
+                          size: 16,
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: palette.divider,
                 ),
+              ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        AutoSizeText(
+                          translate("One-time Password"),
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: palette.textSecondary,
+                          ),
+                          maxLines: 1,
+                        ),
+                        const SizedBox(height: 2),
+                        GestureDetector(
+                          onDoubleTap: copyPasswd,
+                          child: TextFormField(
+                            controller: model.serverPasswd,
+                            readOnly: true,
+                            decoration: const InputDecoration(
+                              border: InputBorder.none,
+                              contentPadding: EdgeInsets.zero,
+                              isDense: true,
+                              filled: false,
+                              fillColor: Colors.transparent,
+                            ),
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w600,
+                              color: palette.textPrimary,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures()
+                              ],
+                            ),
+                          ).workaroundFreezeLinuxMint(),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (showOneTime)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: AnimatedRotationWidget(
+                        onPressed: () => bind.mainUpdateTemporaryPassword(),
+                        child: Tooltip(
+                          message: translate('Refresh Password'),
+                          child: Padding(
+                            padding: const EdgeInsets.all(4),
+                            child: RotatedBox(
+                              quarterTurns: 2,
+                              child: Icon(
+                                Icons.refresh_rounded,
+                                color: palette.textSecondary,
+                                size: 17,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (!bind.isDisableSettings())
+                    Tooltip(
+                      message: translate('Change Password'),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () => DesktopSettingPage.switch2page(
+                            SettingsTabKey.safety),
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(
+                            Icons.edit_outlined,
+                            color: palette.textSecondary,
+                            size: 17,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ],
+            ),
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
-  buildTip(BuildContext context) {
-    final isOutgoingOnly = bind.isOutgoingOnly();
+  Widget buildOutgoingOnlyTip(BuildContext context, _HomePalette palette) {
     return Padding(
-      padding:
-          const EdgeInsets.only(left: 20.0, right: 16, top: 16.0, bottom: 5),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.start,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Column(
-            children: [
-              if (!isOutgoingOnly)
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    translate("Your Desktop"),
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                ),
-            ],
-          ),
-          SizedBox(
-            height: 10.0,
-          ),
-          if (!isOutgoingOnly)
-            Text(
-              translate("desk_tip"),
-              overflow: TextOverflow.clip,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          if (isOutgoingOnly)
-            Text(
-              translate("outgoing_only_desk_tip"),
-              overflow: TextOverflow.clip,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-        ],
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: Text(
+        translate("outgoing_only_desk_tip"),
+        overflow: TextOverflow.clip,
+        style: TextStyle(
+          fontSize: 12,
+          height: 1.4,
+          color: palette.textSecondary,
+        ),
       ),
     );
   }
@@ -761,10 +1049,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final lastRemoteId = await bind.mainGetLastRemoteId();
-      if (lastRemoteId != _idController.id) {
+      if (lastRemoteId != _idController.id && mounted) {
         setState(() {
           _idController.id = lastRemoteId;
-          _idEditingController.text = lastRemoteId;
+          _idEditingController.text = _idController.text;
         });
       }
     });
@@ -978,109 +1266,211 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         isTerminal: isTerminal);
   }
 
-  Widget buildControlRemotePanel(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+  Widget buildControlRemotePanel(BuildContext context, _HomePalette palette) {
+    final showViewCamera = !isViewCameraMenuHidden();
+    final showTerminal = !isTerminalMenuHidden();
+
+    Widget buildSecondaryButton({
+      required IconData icon,
+      required String label,
+      String? tooltip,
+      required VoidCallback onPressed,
+    }) {
+      return Tooltip(
+        message: tooltip ?? label,
+        child: SizedBox(
+          height: 34,
+          child: OutlinedButton(
+            onPressed: onPressed,
+            style: OutlinedButton.styleFrom(
+              backgroundColor: palette.cardBg,
+              foregroundColor: palette.textPrimary,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
+              side: BorderSide(color: palette.border, width: 1),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 15, color: palette.textSecondary),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: AutoSizeText(
+                    label,
+                    maxLines: 1,
+                    minFontSize: 10,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: palette.textPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    final secondaryButtons = <Widget>[
+      buildSecondaryButton(
+        icon: Icons.folder_outlined,
+        label: translate('Transfer file'),
+        onPressed: () => onConnect(isFileTransfer: true),
+      ),
+      if (showViewCamera)
+        buildSecondaryButton(
+          icon: Icons.videocam_outlined,
+          label: translate('View camera'),
+          onPressed: () => onConnect(isViewCamera: true),
+        ),
+      if (showTerminal)
+        buildSecondaryButton(
+          icon: Icons.terminal_rounded,
+          label: translate('Terminal'),
+          tooltip: '${translate('Terminal')} (Beta)',
+          onPressed: () => onConnect(isTerminal: true),
+        ),
+    ];
+
     return Container(
-      margin: const EdgeInsets.only(left: 20, right: 16, top: 20),
+      margin: const EdgeInsets.fromLTRB(14, 14, 14, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            translate("控制远程桌面"),
+            translate('Control Remote Desktop'),
             style: TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.bold,
-              color: Theme.of(context).textTheme.titleLarge?.color,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: palette.textPrimary,
             ),
-          ),
-          const SizedBox(height: 10),
-          Container(
-            decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF2C384C) : const Color(0xFFF1F3F4),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: TextField(
-              controller: _idEditingController,
-              focusNode: _idFocusNode,
-              onChanged: (v) {
-                _idController.id = v;
-              },
-              style: const TextStyle(fontSize: 15),
-              decoration: InputDecoration(
-                hintText: translate("输入对方 ID"),
-                border: InputBorder.none,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () => onConnect(isFileTransfer: true),
-                  icon: const Icon(Icons.folder_open, size: 16),
-                  label: Text(translate("传输文件"), style: const TextStyle(fontSize: 12)),
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 10),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    side: BorderSide(color: Colors.grey.withOpacity(0.3)),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () => onConnect(isViewCamera: true),
-                  icon: const Icon(Icons.videocam_outlined, size: 16),
-                  label: Text(translate("查看摄像头"), style: const TextStyle(fontSize: 12)),
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 10),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    side: BorderSide(color: Colors.grey.withOpacity(0.3)),
-                  ),
-                ),
-              ),
-            ],
           ),
           const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: () => onConnect(),
-                  icon: const Icon(Icons.link, size: 16, color: Colors.white),
-                  label: Text(translate("连接"), style: const TextStyle(fontSize: 12, color: Colors.white)),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF007AFF),
-                    padding: const EdgeInsets.symmetric(vertical: 10),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
+          TextField(
+            controller: _idEditingController,
+            focusNode: _idFocusNode,
+            inputFormatters: [IDTextInputFormatter()],
+            textInputAction: TextInputAction.go,
+            onChanged: (v) {
+              _idController.id = v;
+            },
+            onSubmitted: (_) => onConnect(),
+            style: TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w500,
+              color: palette.textPrimary,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+            decoration: InputDecoration(
+              hintText: translate('Enter Remote ID'),
+              hintStyle: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.normal,
+                color: palette.textMuted,
+              ),
+              filled: true,
+              fillColor: palette.inputBg,
+              isDense: true,
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(8),
+                borderSide: BorderSide(color: palette.border, width: 1),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(8),
+                borderSide: BorderSide(color: palette.border, width: 1),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(8),
+                borderSide: BorderSide(color: palette.primary, width: 1.5),
+              ),
+              suffixIconConstraints:
+                  const BoxConstraints(minWidth: 32, minHeight: 32),
+              suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _idEditingController,
+                builder: (_, value, __) {
+                  if (value.text.isEmpty) {
+                    return const SizedBox.shrink();
+                  }
+                  return Material(
+                    type: MaterialType.transparency,
+                    child: Tooltip(
+                      message: translate('Clear'),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () {
+                          _idEditingController.clear();
+                          _idController.clear();
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.all(6),
+                          child: Icon(
+                            Icons.close_rounded,
+                            size: 15,
+                            color: palette.textMuted,
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
+                  );
+                },
+              ),
+            ),
+          ).workaroundFreezeLinuxMint(),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            height: 36,
+            child: ElevatedButton.icon(
+              onPressed: () => onConnect(),
+              icon: const Icon(
+                Icons.desktop_windows_rounded,
+                size: 16,
+                color: Colors.white,
+              ),
+              label: Text(
+                translate('Connect'),
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
                 ),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: () => onConnect(isTerminal: true),
-                  icon: const Icon(Icons.terminal_outlined, size: 16, color: Colors.white),
-                  label: Text(translate("终端 (Beta)"), style: const TextStyle(fontSize: 12, color: Colors.white)),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF007AFF),
-                    padding: const EdgeInsets.symmetric(vertical: 10),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                  ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: palette.primary,
+                foregroundColor: Colors.white,
+                elevation: 0,
+                shadowColor: Colors.transparent,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8),
                 ),
               ),
-            ],
+            ),
           ),
+          if (secondaryButtons.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            if (secondaryButtons.length == 1)
+              SizedBox(width: double.infinity, child: secondaryButtons[0])
+            else
+              Row(
+                children: [
+                  Expanded(child: secondaryButtons[0]),
+                  const SizedBox(width: 8),
+                  Expanded(child: secondaryButtons[1]),
+                ],
+              ),
+            if (secondaryButtons.length > 2) ...[
+              const SizedBox(height: 6),
+              SizedBox(width: double.infinity, child: secondaryButtons[2]),
+            ],
+          ],
         ],
       ),
     );
@@ -1284,8 +1674,8 @@ void setPasswordDialog({VoidCallback? notEmptyCallback}) async {
             }
             close();
           },
-          buttonStyle: ButtonStyle(
-              backgroundColor: MaterialStatePropertyAll(Colors.red)),
+          buttonStyle: const ButtonStyle(
+              backgroundColor: WidgetStatePropertyAll(Colors.red)),
         );
         final okButton = dialogButton(
           "OK",

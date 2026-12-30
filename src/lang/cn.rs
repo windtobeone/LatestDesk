@@ -856,5 +856,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("No transfer tasks", "暂无传输任务"),
         ("Paused", "已暂停"),
         ("Please open a folder on the target side first", "请先在目标端打开一个磁盘或文件夹"),
+        ("Copy", "复制"),
+        ("Not logged in", "未登录"),
+        ("Sign in to sync address book", "登录以同步地址簿与设备"),
+        ("End-to-end encrypted", "端到端加密"),
     ].iter().cloned().collect();
 }
