@@ -1409,17 +1409,23 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   void onConnect(
       {bool isFileTransfer = false,
       bool isViewCamera = false,
-      bool isTerminal = false}) {
+      bool isTerminal = false,
+      bool isTcpTunneling = false,
+      bool isRDP = false}) {
     var id = _idController.id;
     connect(context, id,
         isFileTransfer: isFileTransfer,
         isViewCamera: isViewCamera,
-        isTerminal: isTerminal);
+        isTerminal: isTerminal,
+        isTcpTunneling: isTcpTunneling,
+        isRDP: isRDP);
   }
 
   Widget buildControlRemotePanel(BuildContext context, _HomePalette palette) {
-    final showViewCamera = !isViewCameraMenuHidden();
     final showTerminal = !isTerminalMenuHidden();
+    final showTcpTunneling = !isTcpTunnelingMenuHidden();
+    final showViewCamera = !isViewCameraMenuHidden();
+    final showRdp = isWindows && showTcpTunneling;
 
     Widget buildSecondaryButton({
       required IconData icon,
@@ -1468,26 +1474,101 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       );
     }
 
-    final secondaryButtons = <Widget>[
-      buildSecondaryButton(
-        icon: Icons.folder_outlined,
-        label: translate('Transfer file'),
-        onPressed: () => onConnect(isFileTransfer: true),
-      ),
-      if (showViewCamera)
-        buildSecondaryButton(
-          icon: Icons.videocam_outlined,
-          label: translate('View camera'),
-          onPressed: () => onConnect(isViewCamera: true),
+    PopupMenuItem<String> buildMoreMenuItem(
+      String value,
+      IconData icon,
+      String label,
+    ) {
+      return PopupMenuItem<String>(
+        value: value,
+        height: 36,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 16, color: palette.textSecondary),
+            const SizedBox(width: 8),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+                color: palette.textPrimary,
+              ),
+            ),
+          ],
         ),
-      if (showTerminal)
-        buildSecondaryButton(
-          icon: Icons.terminal_rounded,
-          label: translate('Terminal'),
-          tooltip: '${translate('Terminal')} (Beta)',
-          onPressed: () => onConnect(isTerminal: true),
+      );
+    }
+
+    final moreMenuItems = <PopupMenuEntry<String>>[
+      if (showTcpTunneling)
+        buildMoreMenuItem(
+          'tcp',
+          Icons.swap_horiz_rounded,
+          translate('TCP tunneling'),
+        ),
+      if (showViewCamera)
+        buildMoreMenuItem(
+          'camera',
+          Icons.videocam_outlined,
+          translate('View camera'),
+        ),
+      if (showRdp)
+        buildMoreMenuItem(
+          'rdp',
+          Icons.cast_connected_rounded,
+          'RDP',
         ),
     ];
+
+    Widget buildMoreToolsButton() {
+      return SizedBox(
+        width: 34,
+        height: 34,
+        child: Material(
+          color: palette.cardBg,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+            side: BorderSide(color: palette.border, width: 1),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: PopupMenuButton<String>(
+            tooltip: translate('More'),
+            padding: EdgeInsets.zero,
+            offset: const Offset(0, 38),
+            elevation: 6,
+            color: palette.isDark ? const Color(0xFF222834) : Colors.white,
+            surfaceTintColor: Colors.transparent,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+              side: BorderSide(color: palette.border, width: 1),
+            ),
+            itemBuilder: (_) => moreMenuItems,
+            onSelected: (value) {
+              switch (value) {
+                case 'tcp':
+                  onConnect(isTcpTunneling: true);
+                  break;
+                case 'camera':
+                  onConnect(isViewCamera: true);
+                  break;
+                case 'rdp':
+                  onConnect(isRDP: true);
+                  break;
+              }
+            },
+            child: Center(
+              child: Icon(
+                Icons.grid_view_rounded,
+                size: 16,
+                color: palette.textSecondary,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     return Container(
       margin: const EdgeInsets.fromLTRB(14, 14, 14, 12),
@@ -1705,23 +1786,33 @@ class _DesktopHomePageState extends State<DesktopHomePage>
               ),
             ),
           ),
-          if (secondaryButtons.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            if (secondaryButtons.length == 1)
-              SizedBox(width: double.infinity, child: secondaryButtons[0])
-            else
-              Row(
-                children: [
-                  Expanded(child: secondaryButtons[0]),
-                  const SizedBox(width: 8),
-                  Expanded(child: secondaryButtons[1]),
-                ],
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: buildSecondaryButton(
+                  icon: Icons.folder_outlined,
+                  label: translate('Transfer file'),
+                  onPressed: () => onConnect(isFileTransfer: true),
+                ),
               ),
-            if (secondaryButtons.length > 2) ...[
-              const SizedBox(height: 6),
-              SizedBox(width: double.infinity, child: secondaryButtons[2]),
+              if (showTerminal) ...[
+                const SizedBox(width: 6),
+                Expanded(
+                  child: buildSecondaryButton(
+                    icon: Icons.terminal_rounded,
+                    label: translate('Terminal'),
+                    tooltip: '${translate('Terminal')} (Beta)',
+                    onPressed: () => onConnect(isTerminal: true),
+                  ),
+                ),
+              ],
+              if (moreMenuItems.isNotEmpty) ...[
+                const SizedBox(width: 6),
+                buildMoreToolsButton(),
+              ],
             ],
-          ],
+          ),
         ],
       ),
     );
