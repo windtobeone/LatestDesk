@@ -134,12 +134,6 @@ class _PeerTabPageState extends State<PeerTabPage>
           return LayoutBuilder(
             builder: (context, constraints) {
               final compactTwoRow = constraints.maxWidth < 740;
-              if (model.multiSelectionMode) {
-                return SizedBox(
-                  height: 36,
-                  child: createMultiSelectionBar(model),
-                ).paddingOnly(right: 12);
-              }
               if (compactTwoRow) {
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -147,38 +141,48 @@ class _PeerTabPageState extends State<PeerTabPage>
                   children: [
                     SizedBox(
                       height: 36,
-                      child: visibleContextMenuListener(
-                          _createSwitchBar(context)),
+                      child: IgnorePointer(
+                        ignoring: model.multiSelectionMode,
+                        child: Opacity(
+                          opacity: model.multiSelectionMode ? 0.55 : 1.0,
+                          child: visibleContextMenuListener(
+                              _createSwitchBar(context)),
+                        ),
+                      ),
                     ),
                     const SizedBox(height: 8),
                     SizedBox(
                       height: 34,
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          const Expanded(
-                            child: PeerSearchBar(expand: true),
-                          ),
-                          const SizedBox(width: 8),
-                          ..._landscapeUtilityActions(context),
-                        ],
-                      ),
+                      child: model.multiSelectionMode
+                          ? createMultiSelectionBar(model)
+                          : Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                const Expanded(
+                                  child: PeerSearchBar(expand: true),
+                                ),
+                                const SizedBox(width: 8),
+                                ..._landscapeUtilityActions(context),
+                              ],
+                            ),
                     ),
                   ],
                 ).paddingOnly(right: 12);
               }
               return SizedBox(
                 height: 36,
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Expanded(
-                        child: visibleContextMenuListener(
-                            _createSwitchBar(context))),
-                    const SizedBox(width: 10),
-                    ..._landscapeRightActions(context),
-                  ],
-                ),
+                child: model.multiSelectionMode
+                    ? createMultiSelectionBar(model)
+                    : Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Expanded(
+                              child: visibleContextMenuListener(
+                                  _createSwitchBar(context))),
+                          const SizedBox(width: 10),
+                          ..._landscapeRightActions(context),
+                        ],
+                      ),
               ).paddingOnly(right: 12);
             },
           );
