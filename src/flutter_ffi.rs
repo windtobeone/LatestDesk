@@ -3055,6 +3055,13 @@ pub fn session_get_common(
             s.is_screenshot_supported().to_string()
         } else if key == "login_method" {
             s.lc.read().unwrap().get_login_method().to_owned()
+        } else if key == "pause_job" {
+            if let Ok(act_id) = param.trim().parse::<i32>() {
+                s.pause_job(act_id);
+                "ok".to_owned()
+            } else {
+                "".to_owned()
+            }
         } else {
             "".to_owned()
         };

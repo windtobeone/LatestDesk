@@ -201,6 +201,9 @@ class _FileManagerPageState extends State<FileManagerPage>
         isSharedPassword: widget.isSharedPassword,
         connToken: widget.connToken,
         forceRelay: widget.forceRelay);
+    if (!isWeb) {
+      unawaited(model.localController.preloadLocal());
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _ffi.dialogManager
           .showLoading(translate('Connecting...'), onCancel: closeConnection);
@@ -339,6 +342,8 @@ class _FileManagerPageState extends State<FileManagerPage>
               j.state == JobState.none ||
               j.state == JobState.paused)
           .length;
+      final hasRunning = jobController.hasRunningJobs;
+      final hasPaused = jobController.hasPausedJobs;
       final hasActive = jobController.hasActiveJobs;
       final hasFinished = jobController.hasFinishedJobs;
 
@@ -410,6 +415,22 @@ class _FileManagerPageState extends State<FileManagerPage>
                       ),
                     ],
                     const Spacer(),
+                    if (!isWeb) ...[
+                      _TransferHeaderAction(
+                        icon: Icons.pause_rounded,
+                        label: translate('Pause all'),
+                        enabled: hasRunning,
+                        onTap: () => jobController.pauseAllJobs(),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    _TransferHeaderAction(
+                      icon: Icons.play_arrow_rounded,
+                      label: translate('Start all'),
+                      enabled: hasPaused,
+                      onTap: () => jobController.resumeAllPausedJobs(),
+                    ),
+                    const SizedBox(width: 6),
                     _TransferHeaderAction(
                       icon: Icons.close_rounded,
                       label: translate('Cancel all'),
@@ -478,7 +499,7 @@ class _FileManagerPageState extends State<FileManagerPage>
                       ),
                       const SizedBox(width: 8),
                       SizedBox(
-                        width: 68,
+                        width: 84,
                         child: Center(
                           child: _transferHeaderText(
                               context, translate('Actions')),
@@ -593,6 +614,35 @@ class _FileManagerPageState extends State<FileManagerPage>
                 fontWeight: FontWeight.w500,
                 color: _FtColors.textSecondary(context),
                 fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        );
+      }
+
+      if (job.type == JobType.transfer && job.state == JobState.paused) {
+        final pct = job.percent.clamp(0.0, 1.0);
+        return Row(
+          children: [
+            Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  value: pct,
+                  minHeight: 6,
+                  backgroundColor: _FtColors.border(context),
+                  valueColor: const AlwaysStoppedAnimation(_FtColors.warning),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              '${translate('Paused')} · ${job.percentText}',
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+                color: _FtColors.warning,
+                fontFeatures: [FontFeature.tabularFigures()],
               ),
             ),
           ],
@@ -751,11 +801,22 @@ class _FileManagerPageState extends State<FileManagerPage>
           ),
           const SizedBox(width: 8),
           SizedBox(
-            width: 68,
+            width: 84,
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                if (job.state == JobState.paused)
+                if (job.type == JobType.transfer &&
+                    job.state == JobState.inProgress &&
+                    !isWeb)
+                  _CompactIconBtn(
+                    icon: Icons.pause_rounded,
+                    tooltip: translate('Pause'),
+                    size: 24,
+                    iconSize: 16,
+                    onPressed: () => jobController.pauseJob(job.id),
+                  ),
+                if (job.type == JobType.transfer &&
+                    job.state == JobState.paused)
                   _CompactIconBtn(
                     icon: Icons.play_arrow_rounded,
                     tooltip: translate('Resume'),
@@ -764,9 +825,28 @@ class _FileManagerPageState extends State<FileManagerPage>
                     color: _FtColors.accent,
                     onPressed: () => jobController.resumeJob(job.id),
                   ),
+                if (job.type == JobType.transfer &&
+                    job.state == JobState.done &&
+                    job.err.isEmpty &&
+                    job.isRemoteToLocal &&
+                    job.to.isNotEmpty &&
+                    !isWeb)
+                  _CompactIconBtn(
+                    icon: Icons.folder_open_rounded,
+                    tooltip: translate('Open folder'),
+                    size: 24,
+                    iconSize: 15,
+                    onPressed: () => _openLocalTransferTarget(job),
+                  ),
                 _CompactIconBtn(
-                  icon: Icons.close_rounded,
-                  tooltip: job.state == JobState.inProgress
+                  icon: (job.state == JobState.inProgress ||
+                          job.state == JobState.none ||
+                          job.state == JobState.paused)
+                      ? Icons.close_rounded
+                      : Icons.delete_outline_rounded,
+                  tooltip: (job.state == JobState.inProgress ||
+                          job.state == JobState.none ||
+                          job.state == JobState.paused)
                       ? translate('Cancel')
                       : translate('Delete'),
                   size: 24,
@@ -782,6 +862,42 @@ class _FileManagerPageState extends State<FileManagerPage>
         ],
       ),
     );
+  }
+
+  Future<void> _openLocalTransferTarget(JobProgress job) async {
+    if (isWeb || !job.isRemoteToLocal) return;
+    final target = job.to.trim();
+    if (target.isEmpty) return;
+    try {
+      final fileExists = File(target).existsSync();
+      final dirExists = Directory(target).existsSync();
+      final parentDir = PathUtil.dirname(target, isWindows);
+      if (isWindows) {
+        if (fileExists) {
+          final winPath = target.replaceAll('/', '\\');
+          await Process.run('explorer.exe', ['/select,$winPath']);
+        } else if (dirExists) {
+          final winPath = target.replaceAll('/', '\\');
+          await Process.run('explorer.exe', [winPath]);
+        } else if (parentDir.isNotEmpty && Directory(parentDir).existsSync()) {
+          final winParent = parentDir.replaceAll('/', '\\');
+          await Process.run('explorer.exe', [winParent]);
+        }
+      } else if (isMacOS) {
+        if (fileExists || dirExists) {
+          await Process.run('open', ['-R', target]);
+        } else if (parentDir.isNotEmpty && Directory(parentDir).existsSync()) {
+          await Process.run('open', [parentDir]);
+        }
+      } else if (isLinux) {
+        final dirToOpen = dirExists ? target : parentDir;
+        if (dirToOpen.isNotEmpty && Directory(dirToOpen).existsSync()) {
+          await Process.run('xdg-open', [dirToOpen]);
+        }
+      }
+    } catch (e) {
+      debugPrint('Failed to open local transfer folder $target: $e');
+    }
   }
 
   Widget dropArea(FileManagerView fileView) {
@@ -898,26 +1014,28 @@ class _FileManagerViewState extends State<FileManagerView> {
     if (requireThisPc && !_isWindowsThisPc) return const [];
     final home = controller.homePath.trim();
     if (home.isEmpty) return const [];
-    return [
-      Entry()
-        ..entryType = 1
-        ..name = 'Documents'
-        ..displayLabel = translate('Documents')
-        ..path = PathUtil.join(home, 'Documents', true)
-        ..isQuickAccess = true,
-      Entry()
-        ..entryType = 1
-        ..name = 'Desktop'
-        ..displayLabel = translate('Desktop')
-        ..path = PathUtil.join(home, 'Desktop', true)
-        ..isQuickAccess = true,
-      Entry()
-        ..entryType = 1
-        ..name = 'Downloads'
-        ..displayLabel = translate('Downloads')
-        ..path = PathUtil.join(home, 'Downloads', true)
-        ..isQuickAccess = true,
+    const specs = [
+      ('Documents', 'Documents'),
+      ('Desktop', 'Desktop'),
+      ('Pictures', 'Pictures'),
+      ('Videos', 'Videos'),
+      ('Music', 'Music'),
+      ('Downloads', 'Downloads'),
     ];
+    final entries = <Entry>[];
+    for (final (folderName, labelKey) in specs) {
+      final entryPath = PathUtil.join(home, folderName, true);
+      if (isLocal && !isWeb && !Directory(entryPath).existsSync()) {
+        continue;
+      }
+      entries.add(Entry()
+        ..entryType = 1
+        ..name = folderName
+        ..displayLabel = translate(labelKey)
+        ..path = entryPath
+        ..isQuickAccess = true);
+    }
+    return entries;
   }
 
   List<Entry> _visibleEntries() {
@@ -1693,12 +1811,21 @@ class _FileManagerViewState extends State<FileManagerView> {
     }
     if (entry.isQuickAccess) {
       switch (entry.name) {
-        case 'Desktop':
-          return const Icon(Icons.desktop_windows_rounded,
-              size: 17, color: Color(0xFF0EA5E9));
         case 'Documents':
           return const Icon(Icons.description_rounded,
               size: 17, color: Color(0xFF6366F1));
+        case 'Desktop':
+          return const Icon(Icons.desktop_windows_rounded,
+              size: 17, color: Color(0xFF0EA5E9));
+        case 'Pictures':
+          return const Icon(Icons.image_rounded,
+              size: 17, color: Color(0xFF0284C7));
+        case 'Videos':
+          return const Icon(Icons.movie_rounded,
+              size: 17, color: Color(0xFF7C3AED));
+        case 'Music':
+          return const Icon(Icons.music_note_rounded,
+              size: 17, color: Color(0xFFEC4899));
         case 'Downloads':
           return const Icon(Icons.download_for_offline_rounded,
               size: 17, color: Color(0xFF10B981));

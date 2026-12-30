@@ -94,8 +94,14 @@ class FileModel {
   Future<void> onReady() async {
     fileFetcher.beginRemoteSession();
     await evtLoop.onReady();
-    if (!isWeb) await localController.onReady();
-    await remoteController.onReady();
+    if (!isWeb) {
+      await Future.wait([
+        localController.onReady(),
+        remoteController.onReady(),
+      ]);
+    } else {
+      await remoteController.onReady();
+    }
   }
 
   Future<void> close() async {
@@ -367,6 +373,7 @@ class FileController {
   var sortAscending = true;
   // Incremented for each navigation; only the latest generation applies results.
   int _directoryRequestGeneration = 0;
+  bool _localPreloaded = false;
   final JobController jobController;
   final WeakReference<FFI> rootState;
 
@@ -422,7 +429,57 @@ class FileController {
     }
   }
 
+  Future<void> preloadLocal() async {
+    if (!isLocal || isWeb || _localPreloaded) return;
+    _localPreloaded = true;
+    try {
+      options.value.home = await bind.mainGetHomeDir();
+      options.value.isWindows = isWindows;
+      try {
+        options.value.showHidden = (await bind.sessionGetPeerOption(
+                sessionId: sessionId, name: "local_show_hidden"))
+            .isNotEmpty;
+      } catch (_) {}
+      var savedDir = '';
+      try {
+        savedDir = await bind.sessionGetPeerOption(
+            sessionId: sessionId, name: "local_dir");
+      } catch (_) {}
+      if (isAndroid) await _restoreWorkspaceHome(savedDir);
+      if (savedDir.isNotEmpty && !_isPathAllowed(savedDir)) {
+        savedDir = options.value.home;
+      }
+      final preferThisPc =
+          isDesktop && options.value.isWindows && savedDir.isEmpty;
+      final dirs = <String>{
+        if (preferThisPc) '/',
+        if (directory.value.path.isNotEmpty) directory.value.path,
+        if (savedDir.isNotEmpty) savedDir,
+        options.value.home,
+      };
+      for (final dir in dirs) {
+        if (dir.isEmpty) continue;
+        if (isAndroid) await _restoreWorkspaceHome(dir);
+        if (await _openDirectoryPath(dir, isBack: true)) {
+          final documentRoot = RegExp(r'^/@rustdesk/tree/[^/]+/[^/]+')
+              .stringMatch(directory.value.path);
+          if (documentRoot != null) {
+            homePath = documentRoot;
+          }
+          break;
+        }
+      }
+      options.refresh();
+    } catch (e) {
+      _localPreloaded = false;
+      debugPrint("preloadLocal err=$e");
+    }
+  }
+
   Future<void> onReady() async {
+    if (isLocal && _localPreloaded && directory.value.path.isNotEmpty) {
+      return;
+    }
     if (isLocal) {
       options.value.home = await bind.mainGetHomeDir();
     }
@@ -433,8 +490,6 @@ class FileController {
     options.value.isWindows = isLocal
         ? isWindows
         : rootState.target?.ffiModel.pi.platform == kPeerPlatformWindows;
-
-    await Future.delayed(Duration(milliseconds: 100));
 
     var savedDir = (await bind.sessionGetPeerOption(
         sessionId: sessionId, name: isLocal ? "local_dir" : "remote_dir"));
@@ -468,13 +523,13 @@ class FileController {
     }
 
     var opened = await tryOpenReadyDirs();
-
-    await Future.delayed(Duration(seconds: 1));
+    options.refresh();
 
     if (!opened) {
-      // The peer may become ready during the reconnect delay, so retry the
-      // same candidates instead of only retrying the default home directory.
+      // The peer may become ready shortly after handshake; retry once after a short delay.
+      await Future.delayed(const Duration(milliseconds: 400));
       await tryOpenReadyDirs();
+      options.refresh();
     }
   }
 
@@ -634,6 +689,7 @@ class FileController {
         }
       } else if (options.value.home.isEmpty && isHomeResponse) {
         options.value.home = fd.path;
+        options.refresh();
         debugPrint("init remote home: ${fd.path}");
         if (_directoryRequestGeneration == 0) {
           directory.value = fd;
@@ -1144,6 +1200,9 @@ class JobController {
       final jobIndex = getJob(id);
       if (jobIndex >= 0 && jobTable.length > jobIndex) {
         final job = jobTable[jobIndex];
+        if (job.state == JobState.paused) {
+          return;
+        }
         job.fileNum = int.parse(evt['file_num']);
         job.speed = double.parse(evt['speed']);
         job.finishedSize = int.parse(evt['finished_size']);
@@ -1291,6 +1350,12 @@ class JobController {
     await bind.sessionCancelJob(sessionId: sessionId, actId: id);
   }
 
+  bool get hasRunningJobs => jobTable.any((job) =>
+      job.type == JobType.transfer && job.state == JobState.inProgress);
+
+  bool get hasPausedJobs => jobTable
+      .any((job) => job.type == JobType.transfer && job.state == JobState.paused);
+
   bool get hasActiveJobs => jobTable.any((job) =>
       job.state == JobState.inProgress ||
       job.state == JobState.none ||
@@ -1298,6 +1363,61 @@ class JobController {
 
   bool get hasFinishedJobs => jobTable
       .any((job) => job.state == JobState.done || job.state == JobState.error);
+
+  Future<void> pauseJob(int id) async {
+    final jobIndex = getJob(id);
+    if (jobIndex == -1) return;
+    final job = jobTable[jobIndex];
+    if (job.type != JobType.transfer || job.state != JobState.inProgress) {
+      return;
+    }
+    job.state = JobState.paused;
+    job.speed = 0;
+    jobTable.refresh();
+    if (!isWeb) {
+      try {
+        await bind.sessionGetCommon(
+            sessionId: sessionId, key: 'pause_job', param: '$id');
+      } catch (e) {
+        debugPrint('Failed to pause job $id: $e');
+      }
+    }
+  }
+
+  Future<void> pauseAllJobs() async {
+    final runningIds = <int>[];
+    for (final job in jobTable) {
+      if (job.type == JobType.transfer && job.state == JobState.inProgress) {
+        runningIds.add(job.id);
+        job.state = JobState.paused;
+        job.speed = 0;
+      }
+    }
+    if (runningIds.isEmpty) return;
+    jobTable.refresh();
+    if (!isWeb) {
+      for (final id in runningIds) {
+        try {
+          await bind.sessionGetCommon(
+              sessionId: sessionId, key: 'pause_job', param: '$id');
+        } catch (e) {
+          debugPrint('Failed to pause job $id: $e');
+        }
+      }
+    }
+  }
+
+  void resumeAllPausedJobs() {
+    final pausedIds = <int>[];
+    for (final job in jobTable) {
+      if (job.type == JobType.transfer && job.state == JobState.paused) {
+        pausedIds.add(job.id);
+      }
+    }
+    for (final id in pausedIds) {
+      resumeJob(id);
+    }
+  }
 
   Future<void> cancelAllActiveJobs() async {
     final activeIds = <int>[];

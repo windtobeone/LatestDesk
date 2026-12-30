@@ -173,6 +173,7 @@ pub struct Remote<T: InvokeUiSession> {
     voice_call_request_timestamp: Option<NonZeroI64>,
     read_jobs: Vec<fs::TransferJob>,
     write_jobs: Vec<fs::TransferJob>,
+    paused_upload_jobs: HashSet<i32>,
     remove_jobs: HashMap<i32, RemoveJob>,
     timer: crate::RustDeskInterval,
     last_update_jobs_status: (Instant, HashMap<i32, u64>),
@@ -229,6 +230,7 @@ impl<T: InvokeUiSession> Remote<T> {
             sender,
             read_jobs: Vec::new(),
             write_jobs: Vec::new(),
+            paused_upload_jobs: HashSet::new(),
             remove_jobs: Default::default(),
             timer: crate::rustdesk_interval(time::interval(SEC30)),
             last_update_jobs_status: (Instant::now(), Default::default()),
@@ -446,7 +448,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 self.handler.msgbox("error", "Connection Error", "Timeout", "");
                                 break;
                             }
-                            if !self.read_jobs.is_empty() {
+                            if self.read_jobs.iter().any(|j| !j.is_last_job) {
                                 if let Err(err) = fs::handle_read_jobs(&mut self.read_jobs, &mut peer).await {
                                     self.handler.msgbox("error", "Connection Error", &err.to_string(), "");
                                     break;
@@ -1208,8 +1210,7 @@ impl<T: InvokeUiSession> Remote<T> {
             Data::ResumeJob((id, is_remote)) => {
                 if is_remote {
                     if let Some(job) = get_job(id, &mut self.write_jobs) {
-                        job.is_last_job = false;
-                        job.is_resume = true;
+                        job.prepare_download_resume();
                         allow_err!(
                             peer.send_on_lane(
                                 &fs::new_send(
@@ -1223,6 +1224,11 @@ impl<T: InvokeUiSession> Remote<T> {
                             )
                             .await
                         );
+                    }
+                } else if self.paused_upload_jobs.remove(&id) {
+                    if let Some(job) = get_job(id, &mut self.read_jobs) {
+                        job.is_last_job = false;
+                        self.timer = crate::rustdesk_interval(time::interval(MILLI1));
                     }
                 } else {
                     if let Some(job) = get_job(id, &mut self.read_jobs) {
@@ -1240,14 +1246,18 @@ impl<T: InvokeUiSession> Remote<T> {
                                     // peer is not windows, need transform \ to /
                                     fs::transform_windows_path(&mut files);
                                 }
+                                self.timer = crate::rustdesk_interval(time::interval(MILLI1));
                                 allow_err!(
-                                    peer.send(&fs::new_receive(
-                                        id,
-                                        job.remote.clone(),
-                                        job.file_num,
-                                        files,
-                                        job.total_size(),
-                                    ))
+                                    peer.send_on_lane(
+                                        &fs::new_receive(
+                                            id,
+                                            job.remote.clone(),
+                                            job.file_num,
+                                            files,
+                                            job.total_size(),
+                                        ),
+                                        hbb_common::quic::QuicLane::Bulk,
+                                    )
                                     .await
                                 );
                             }
@@ -1367,7 +1377,29 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
             }
             Data::CancelJob(id) => {
+                self.paused_upload_jobs.remove(&id);
                 self.cancel_transfer_job(id, peer).await;
+            }
+            Data::PauseJob(id) => {
+                if let Some(job) = fs::get_job(id, &mut self.read_jobs) {
+                    // Pause upload in-place without tearing down the remote receiver.
+                    job.is_last_job = true;
+                    self.paused_upload_jobs.insert(id);
+                } else if let Some(job) = fs::get_job(id, &mut self.write_jobs) {
+                    // Pause download: stop remote sender while preserving local staging file for resume.
+                    job.pause_write();
+                    let mut msg_out = Message::new();
+                    let mut file_action = FileAction::new();
+                    file_action.set_cancel(FileTransferCancel {
+                        id,
+                        ..Default::default()
+                    });
+                    msg_out.set_file_action(file_action);
+                    allow_err!(
+                        peer.send_on_lane(&msg_out, hbb_common::quic::QuicLane::Bulk)
+                            .await
+                    );
+                }
             }
             Data::RemoveDir((id, path)) => {
                 let mut msg_out = Message::new();
@@ -1569,7 +1601,8 @@ impl<T: InvokeUiSession> Remote<T> {
             }
         };
         last_update_jobs_status.1.insert(job.id(), transferred);
-        let speed = (transferred - last_transferred) as f64 / (elapsed as f64 / 1000.);
+        let speed =
+            transferred.saturating_sub(last_transferred) as f64 / (elapsed as f64 / 1000.);
         let file_num = job.file_num() - 1;
         handler.job_progress(job.id(), file_num, speed, job.finished_size() as f64);
     }
@@ -1578,6 +1611,9 @@ impl<T: InvokeUiSession> Remote<T> {
         let elapsed = self.last_update_jobs_status.0.elapsed().as_millis() as i32;
         if elapsed >= 1000 {
             for job in self.read_jobs.iter() {
+                if job.is_last_job {
+                    continue;
+                }
                 Self::update_job_status(
                     job,
                     elapsed,
@@ -1586,6 +1622,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 );
             }
             for job in self.write_jobs.iter() {
+                if job.is_last_job {
+                    continue;
+                }
                 Self::update_job_status(
                     job,
                     elapsed,
@@ -2137,18 +2176,35 @@ impl<T: InvokeUiSession> Remote<T> {
                             // the error handling until after the borrow scope ends.
                             let mut set_files_err = None;
                             if let Some(job) = fs::get_job(fd.id, &mut self.write_jobs) {
-                                log::info!("job set_files: {:?}", entries);
-                                if let Err(err) = job.set_files(entries) {
-                                    set_files_err = Some(err.to_string());
+                                if job.is_last_job {
+                                    return true;
+                                }
+                                if job.is_resume && !job.files().is_empty() {
+                                    let matches_existing = job.files().len() == entries.len()
+                                        && job
+                                            .files()
+                                            .iter()
+                                            .zip(entries.iter())
+                                            .all(|(a, b)| a.name == b.name);
+                                    if !matches_existing {
+                                        set_files_err = Some(
+                                            "resumed download file list mismatch".to_string(),
+                                        );
+                                    }
                                 } else {
-                                    job.set_finished_size_on_resume();
-                                    self.handler.update_folder_files(
-                                        fd.id,
-                                        job.files(),
-                                        fd.path,
-                                        false,
-                                        false,
-                                    );
+                                    log::info!("job set_files: {:?}", entries);
+                                    if let Err(err) = job.set_files(entries) {
+                                        set_files_err = Some(err.to_string());
+                                    } else {
+                                        job.set_finished_size_on_resume();
+                                        self.handler.update_folder_files(
+                                            fd.id,
+                                            job.files(),
+                                            fd.path,
+                                            false,
+                                            false,
+                                        );
+                                    }
                                 }
                             } else if let Some(job) = self.remove_jobs.get_mut(&fd.id) {
                                 // Intentionally keep raw entries here:
@@ -2217,6 +2273,9 @@ impl<T: InvokeUiSession> Remote<T> {
                                 }
                             } else {
                                 if let Some(job) = fs::get_job(digest.id, &mut self.write_jobs) {
+                                    if job.is_last_job {
+                                        return true;
+                                    }
                                     if let Some(file) = job.files().get(digest.file_num as usize) {
                                         if let fs::DataSource::FilePath(p) = &job.data_source {
                                             let write_path =
@@ -2284,6 +2343,13 @@ impl<T: InvokeUiSession> Remote<T> {
                                                                     ..Default::default()
                                                                 };
                                                             job.confirm(&req).await;
+                                                            if overwrite && offset > 0 {
+                                                                *self
+                                                                    .last_update_jobs_status
+                                                                    .1
+                                                                    .entry(digest.id)
+                                                                    .or_insert(0) += offset as u64;
+                                                            }
                                                             let msg = new_send_confirm(req);
                                                             allow_err!(peer.send(&msg).await);
                                                         } else {
@@ -2327,6 +2393,10 @@ impl<T: InvokeUiSession> Remote<T> {
                             let id = block.id;
                             let mut write_error = None;
                             if let Some(job) = fs::get_job(block.id, &mut self.write_jobs) {
+                                if job.is_last_job {
+                                    // Ignore late in-flight blocks for a paused download job.
+                                    return true;
+                                }
                                 let result = job.write(block).await;
                                 if job.r#type == fs::JobType::Generic {
                                     write_error = result.err().map(|err| err.to_string());
@@ -2339,6 +2409,11 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         Some(file_response::Union::Done(d)) => {
+                            if fs::get_job(d.id, &mut self.write_jobs)
+                                .is_some_and(|job| job.is_last_job)
+                            {
+                                return true;
+                            }
                             let mut err: Option<String> = None;
                             let mut job_type = fs::JobType::Generic;
                             let mut printer_data = None;
@@ -2401,6 +2476,11 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         Some(file_response::Union::Error(e)) => {
+                            if fs::get_job(e.id, &mut self.write_jobs)
+                                .is_some_and(|job| job.is_last_job)
+                            {
+                                return true;
+                            }
                             #[cfg(target_os = "android")]
                             if let Some(job) = fs::get_job(e.id, &mut self.write_jobs) {
                                 if let Err(error) = job.cancel_document().await {

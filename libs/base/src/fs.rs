@@ -805,6 +805,33 @@ impl TransferJob {
         }
     }
 
+    /// Pause an active download job while preserving its staging file on disk so
+    /// `ResumeJob` can resume cleanly without holding OS file locks (especially on Windows).
+    pub fn pause_write(&mut self) {
+        self.is_last_job = true;
+        self.data_stream = None;
+        if let Some(download) = self.download.as_mut() {
+            *download = Default::default();
+        }
+        self.file_confirmed = false;
+        self.file_is_waiting = false;
+    }
+
+    /// Prepare a paused download job for resuming from `self.file_num`.
+    /// Resets `finished_size` to the byte sum of already-completed files so
+    /// `resume_download` and subsequent blocks will not double-count progress.
+    pub fn prepare_download_resume(&mut self) {
+        self.is_last_job = false;
+        self.is_resume = true;
+        self.set_overwrite_strategy(None);
+        self.finished_size = self
+            .files
+            .iter()
+            .take(self.file_num.max(0) as usize)
+            .map(|file| file.size)
+            .sum();
+    }
+
     pub fn remove_download_file(&self) {
         #[cfg(any(target_os = "android", all(test, unix)))]
         if self.is_document() {
