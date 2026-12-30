@@ -28,17 +28,17 @@ import 'package:url_launcher/url_launcher_string.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/login.dart';
 
-const double _kTabWidth = 200;
-const double _kTabHeight = 42;
-const double _kCardFixedWidth = 540;
-const double _kCardLeftMargin = 15;
-const double _kContentHMargin = 15;
-const double _kContentHSubMargin = _kContentHMargin + 33;
+const double _kTabWidth = 204;
+const double _kTabHeight = 38;
+const double _kCardFixedWidth = 580;
+const double _kCardLeftMargin = 20;
+const double _kContentHMargin = 16;
+const double _kContentHSubMargin = _kContentHMargin + 32;
 const double _kCheckBoxLeftMargin = 10;
 const double _kRadioLeftMargin = 10;
-const double _kListViewBottomMargin = 15;
-const double _kTitleFontSize = 20;
-const double _kContentFontSize = 15;
+const double _kListViewBottomMargin = 20;
+const double _kTitleFontSize = 15;
+const double _kContentFontSize = 13.5;
 const Color _accentColor = MyTheme.accent;
 const String _kSettingPageControllerTag = 'settingPageController';
 const String _kSettingPageTabKeyTag = 'settingPageTabKey';
@@ -292,8 +292,15 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
       children: _children(),
     );
 
+    final sidebarBg =
+        isDark ? const Color(0xFF1A1E26) : const Color(0xFFF7F9FC);
+    final contentCanvasBg =
+        isDark ? const Color(0xFF141820) : const Color(0xFFF2F5FA);
+    final dividerColor =
+        isDark ? const Color(0xFF2A3140) : const Color(0xFFEAEFF7);
+
     return Scaffold(
-      backgroundColor: bgImage != null ? Colors.transparent : Theme.of(context).colorScheme.background,
+      backgroundColor: bgImage != null ? Colors.transparent : sidebarBg,
       body: _buildBlock(
         children: <Widget>[
           SizedBox(
@@ -306,10 +313,10 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
                   )
                 : leftMenuChild,
           ),
-          const VerticalDivider(width: 1),
+          VerticalDivider(width: 1, thickness: 1, color: dividerColor),
           Expanded(
             child: Container(
-              color: bgImage != null ? Colors.transparent : Theme.of(context).scaffoldBackgroundColor,
+              color: bgImage != null ? Colors.transparent : contentCanvasBg,
               child: bgImage != null
                   ? buildGlassPane(
                       child: rightContentChild,
@@ -325,13 +332,14 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   }
 
   Widget _header(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final settingsText = Text(
       translate('Settings'),
       textAlign: TextAlign.left,
-      style: const TextStyle(
-        color: _accentColor,
-        fontSize: _kTitleFontSize,
-        fontWeight: FontWeight.w400,
+      style: TextStyle(
+        color: isDark ? const Color(0xFFF3F4F6) : const Color(0xFF111827),
+        fontSize: 17,
+        fontWeight: FontWeight.w700,
       ),
     );
     return Row(
@@ -343,21 +351,12 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
                 Navigator.pop(context);
               }
             },
-            icon: Icon(Icons.arrow_back),
-          ).marginOnly(left: 5),
-        if (isWeb)
-          SizedBox(
-            height: 62,
-            child: Align(
-              alignment: Alignment.center,
-              child: settingsText,
-            ),
-          ).marginOnly(left: 20),
-        if (!isWeb)
-          SizedBox(
-            height: 62,
-            child: settingsText,
-          ).marginOnly(left: 20, top: 10),
+            icon: const Icon(Icons.arrow_back_rounded, size: 18),
+          ).marginOnly(left: 6),
+        Padding(
+          padding: EdgeInsets.fromLTRB(isWeb ? 8 : 16, 16, 16, 12),
+          child: settingsText,
+        ),
         const Spacer(),
       ],
     );
@@ -367,46 +366,68 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     final scrollController = ScrollController();
     return ListView(
       controller: scrollController,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
       children: tabs.map((tab) => _listItem(tab: tab)).toList(),
     );
   }
 
   Widget _listItem({required _TabInfo tab}) {
     return Obx(() {
-      bool selected = tab.key == selectedTab.value;
-      return SizedBox(
-        width: _kTabWidth,
-        height: _kTabHeight,
-        child: InkWell(
-          onTap: () {
-            if (selectedTab.value != tab.key) {
-              int index = DesktopSettingPage.tabKeys.indexOf(tab.key);
-              if (index == -1) {
-                return;
+      final bool selected = tab.key == selectedTab.value;
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      final accent =
+          isDark ? const Color(0xFF4C9AFF) : _accentColor;
+      final selectedBg = accent.withOpacity(isDark ? 0.16 : 0.11);
+      final idleColor =
+          isDark ? const Color(0xFF9CA3AF) : const Color(0xFF4B5563);
+
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Material(
+          color: selected ? selectedBg : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () {
+              if (selectedTab.value != tab.key) {
+                int index = DesktopSettingPage.tabKeys.indexOf(tab.key);
+                if (index == -1) {
+                  return;
+                }
+                controller.jumpToPage(index);
               }
-              controller.jumpToPage(index);
-            }
-            selectedTab.value = tab.key;
-          },
-          child: Row(children: [
-            Container(
-              width: 4,
-              height: _kTabHeight * 0.7,
-              color: selected ? _accentColor : null,
+              selectedTab.value = tab.key;
+            },
+            child: SizedBox(
+              height: _kTabHeight,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Row(
+                  children: [
+                    Icon(
+                      selected ? tab.selected : tab.unselected,
+                      color: selected ? accent : idleColor,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        translate(tab.label),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: selected ? accent : idleColor,
+                          fontWeight:
+                              selected ? FontWeight.w600 : FontWeight.w500,
+                          fontSize: _kContentFontSize,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
-            Icon(
-              selected ? tab.selected : tab.unselected,
-              color: selected ? _accentColor : null,
-              size: 20,
-            ).marginOnly(left: 13, right: 10),
-            Text(
-              translate(tab.label),
-              style: TextStyle(
-                  color: selected ? _accentColor : null,
-                  fontWeight: FontWeight.w400,
-                  fontSize: _kContentFontSize),
-            ),
-          ]),
+          ),
         ),
       );
     });
@@ -2742,39 +2763,66 @@ Widget _Card(
   final context = Get.context!;
   final isDark = Theme.of(context).brightness == Brightness.dark;
   final bgImage = getDiyBackgroundImage();
-  final cardColor = isDark ? const Color(0xFF1E2F21) : const Color(0xFFE6F4EA);
+  final cardColor = isDark ? const Color(0xFF222834) : Colors.white;
+  final borderColor =
+      isDark ? const Color(0xFF2F3747) : const Color(0xFFE3E8F1);
+  final dividerColor =
+      isDark ? const Color(0xFF2A3140) : const Color(0xFFEDF1F7);
+  final titleColor =
+      isDark ? const Color(0xFFF3F4F6) : const Color(0xFF111827);
 
   return Row(
     children: [
       Flexible(
         child: SizedBox(
           width: _kCardFixedWidth,
-          child: Card(
-            color: bgImage != null ? cardColor.withOpacity(0.85) : cardColor,
-            elevation: bgImage != null ? 0 : 1,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(8),
+          child: Container(
+            margin: const EdgeInsets.only(left: _kCardLeftMargin, top: 14),
+            decoration: BoxDecoration(
+              color: bgImage != null ? cardColor.withOpacity(0.86) : cardColor,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: borderColor, width: 1),
+              boxShadow: isDark || bgImage != null
+                  ? null
+                  : [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(0.025),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
             ),
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  children: [
-                    Expanded(
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                      _kContentHMargin, 12, _kContentHMargin, 10),
+                  child: Row(
+                    children: [
+                      Expanded(
                         child: Text(
-                      translate(title),
-                      textAlign: TextAlign.start,
-                      style: const TextStyle(
-                        fontSize: _kTitleFontSize,
+                          translate(title),
+                          textAlign: TextAlign.start,
+                          style: TextStyle(
+                            fontSize: _kTitleFontSize,
+                            fontWeight: FontWeight.w600,
+                            color: titleColor,
+                          ),
+                        ),
                       ),
-                    )),
-                    ...?title_suffix
-                  ],
-                ).marginOnly(left: _kContentHMargin, top: 10, bottom: 10),
-                ...children
-                    .map((e) => e.marginOnly(top: 4, right: _kContentHMargin)),
+                      ...?title_suffix,
+                    ],
+                  ),
+                ),
+                Divider(height: 1, thickness: 1, color: dividerColor),
+                const SizedBox(height: 6),
+                ...children.map(
+                    (e) => e.marginOnly(top: 4, right: _kContentHMargin)),
+                const SizedBox(height: 12),
               ],
-            ).marginOnly(bottom: 10),
-          ).marginOnly(left: _kCardLeftMargin, top: 15),
+            ),
+          ),
         ),
       ),
     ],
@@ -3074,12 +3122,20 @@ class _WaylandCardState extends State<WaylandCard> {
 // ignore: non_constant_identifier_names
 Widget _Button(String label, Function() onPressed,
     {bool enabled = true, String? tip, ButtonStyle? style}) {
+  final buttonStyle = ElevatedButton.styleFrom(
+    elevation: 0,
+    shadowColor: Colors.transparent,
+    minimumSize: const Size(0, 34),
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 0),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+  ).merge(style);
   var button = ElevatedButton(
     onPressed: enabled ? onPressed : null,
+    style: buttonStyle,
     child: Text(
       translate(label),
-    ).marginSymmetric(horizontal: 15),
-    style: style,
+      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+    ),
   );
   StatefulWidget child;
   if (tip == null) {
@@ -3098,9 +3154,17 @@ Widget _SubButton(String label, Function() onPressed, [bool enabled = true]) {
     children: [
       ElevatedButton(
         onPressed: enabled ? onPressed : null,
+        style: ElevatedButton.styleFrom(
+          elevation: 0,
+          shadowColor: Colors.transparent,
+          minimumSize: const Size(0, 32),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        ),
         child: Text(
           translate(label),
-        ).marginSymmetric(horizontal: 15),
+          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+        ),
       ),
     ],
   ).marginOnly(left: _kContentHSubMargin);

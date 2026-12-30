@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
+import 'package:flutter_hbb/consts.dart';
 import '../../../models/platform_model.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/common.dart';
@@ -276,11 +277,13 @@ class AllPeersLoader {
 class AutocompletePeerTile extends StatefulWidget {
   final VoidCallback onSelect;
   final Peer peer;
+  final bool highlighted;
 
   const AutocompletePeerTile({
     Key? key,
     required this.onSelect,
     required this.peer,
+    this.highlighted = false,
   }) : super(key: key);
 
   @override
@@ -288,6 +291,8 @@ class AutocompletePeerTile extends StatefulWidget {
 }
 
 class AutocompletePeerTileState extends State<AutocompletePeerTile> {
+  bool _hovered = false;
+
   List _frontN<T>(List list, int n) {
     if (list.length <= n) {
       return list;
@@ -296,130 +301,142 @@ class AutocompletePeerTileState extends State<AutocompletePeerTile> {
     }
   }
 
+  Color _platformAccent(String platform, bool isDark) {
+    switch (platform) {
+      case kPeerPlatformWindows:
+        return isDark ? const Color(0xFF4C9AFF) : const Color(0xFF2B7DE9);
+      case kPeerPlatformLinux:
+        return isDark ? const Color(0xFFF59E0B) : const Color(0xFFD97706);
+      case kPeerPlatformMacOS:
+        return isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
+      case kPeerPlatformAndroid:
+        return isDark ? const Color(0xFF34D399) : const Color(0xFF10B981);
+      default:
+        return isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final double tileRadius = 5;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accent = _platformAccent(widget.peer.platform, isDark);
+    final primary =
+        isDark ? const Color(0xFF4C9AFF) : const Color(0xFF2B7DE9);
+    final titleColor =
+        isDark ? const Color(0xFFF3F4F6) : const Color(0xFF111827);
+    final subColor =
+        isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+    final activeBg = widget.highlighted
+        ? primary.withOpacity(isDark ? 0.22 : 0.12)
+        : (_hovered
+            ? (isDark
+                ? Colors.white.withOpacity(0.06)
+                : Colors.black.withOpacity(0.04))
+            : Colors.transparent);
+
     final name =
         '${widget.peer.username}${widget.peer.username.isNotEmpty && widget.peer.hostname.isNotEmpty ? '@' : ''}${widget.peer.hostname}';
-    final greyStyle = TextStyle(
-        fontSize: 11,
-        color: Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.6));
-    final child = GestureDetector(
-        onTap: () => widget.onSelect(),
-        child: Padding(
-            padding: EdgeInsets.only(left: 5, right: 5),
-            child: Container(
-                height: 42,
-                margin: EdgeInsets.only(bottom: 5),
-                child: Row(
-                  mainAxisSize: MainAxisSize.max,
-                  children: [
-                    Container(
-                        decoration: BoxDecoration(
-                          color: str2color(
-                              '${widget.peer.id}${widget.peer.platform}', 0x7f),
-                          borderRadius: BorderRadius.only(
-                            topLeft: Radius.circular(tileRadius),
-                            bottomLeft: Radius.circular(tileRadius),
-                          ),
-                        ),
-                        alignment: Alignment.center,
-                        width: 42,
-                        height: null,
-                        child: Padding(
-                            padding: EdgeInsets.all(6),
-                            child: getPlatformImage(widget.peer.platform,
-                                size: 30))),
-                    Expanded(
-                      child: Container(
-                          padding: EdgeInsets.only(left: 10),
-                          decoration: BoxDecoration(
-                            color: Theme.of(context).colorScheme.background,
-                            borderRadius: BorderRadius.only(
-                              topRight: Radius.circular(tileRadius),
-                              bottomRight: Radius.circular(tileRadius),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                  child: Container(
-                                      margin: EdgeInsets.only(top: 2),
-                                      child: Container(
-                                          margin: EdgeInsets.only(top: 2),
-                                          child: Column(
-                                            children: [
-                                              Container(
-                                                  margin:
-                                                      EdgeInsets.only(top: 2),
-                                                  child: Row(children: [
-                                                    getOnline(
-                                                        8, widget.peer.online),
-                                                    Expanded(
-                                                        child: Text(
-                                                      widget.peer.alias.isEmpty
-                                                          ? formatID(
-                                                              widget.peer.id)
-                                                          : widget.peer.alias,
-                                                      overflow:
-                                                          TextOverflow.ellipsis,
-                                                      style: Theme.of(context)
-                                                          .textTheme
-                                                          .titleSmall,
-                                                    )),
-                                                    widget.peer.alias.isNotEmpty
-                                                        ? Padding(
-                                                            padding:
-                                                                const EdgeInsets
-                                                                    .only(
-                                                                    left: 5,
-                                                                    right: 5),
-                                                            child: Text(
-                                                              "(${widget.peer.id})",
-                                                              style: greyStyle,
-                                                              overflow:
-                                                                  TextOverflow
-                                                                      .ellipsis,
-                                                            ))
-                                                        : Container(),
-                                                  ])),
-                                              Align(
-                                                alignment: Alignment.centerLeft,
-                                                child: Text(
-                                                  name,
-                                                  style: greyStyle,
-                                                  textAlign: TextAlign.start,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                ),
-                                              ),
-                                            ],
-                                          )))),
-                            ],
-                          )),
-                    )
-                  ],
-                ))));
+    final subtitle = widget.peer.alias.isNotEmpty
+        ? (name.isNotEmpty
+            ? '${formatID(widget.peer.id)} · $name'
+            : formatID(widget.peer.id))
+        : name;
+
     final colors = _frontN(widget.peer.tags, 25)
         .map((e) => gFFI.abModel.getCurrentAbTagColor(e))
         .toList();
+
     return Tooltip(
       message: !(isDesktop || isWebDesktop)
           ? ''
           : widget.peer.tags.isNotEmpty
               ? '${translate('Tags')}: ${widget.peer.tags.join(', ')}'
               : '',
-      child: Stack(children: [
-        child,
-        if (colors.isNotEmpty)
-          Positioned(
-            top: 5,
-            right: 10,
-            child: CustomPaint(
-              painter: TagPainter(radius: 3, colors: colors),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onSelect,
+          child: Container(
+            height: 44,
+            margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            decoration: BoxDecoration(
+              color: activeBg,
+              borderRadius: BorderRadius.circular(8),
             ),
-          )
-      ]),
+            child: Row(
+              children: [
+                Container(
+                  width: 28,
+                  height: 28,
+                  decoration: BoxDecoration(
+                    color: accent.withOpacity(isDark ? 0.16 : 0.11),
+                    borderRadius: BorderRadius.circular(7),
+                  ),
+                  alignment: Alignment.center,
+                  child: getPlatformImage(
+                    widget.peer.platform,
+                    size: 15,
+                    color: accent,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          getOnline(5, widget.peer.online),
+                          Expanded(
+                            child: Text(
+                              widget.peer.alias.isEmpty
+                                  ? formatID(widget.peer.id)
+                                  : widget.peer.alias,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: titleColor,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures()
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (colors.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(left: 4),
+                              child: CustomPaint(
+                                painter: TagPainter(radius: 3, colors: colors),
+                              ),
+                            ),
+                        ],
+                      ),
+                      if (subtitle.isNotEmpty)
+                        Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: subColor,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

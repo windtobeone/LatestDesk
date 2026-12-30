@@ -153,25 +153,68 @@ void changeIdDialog() {
             height: 8.0,
           ),
           (isDesktop || isWebDesktop)
-              ? Obx(() => Wrap(
-                    runSpacing: 8,
-                    spacing: 4,
+              ? Obx(() {
+                  final isDark =
+                      Theme.of(context).brightness == Brightness.dark;
+                  return Wrap(
+                    runSpacing: 6,
+                    spacing: 6,
                     children: rules.map((e) {
-                      var checked = e.validate(rxId.value);
-                      return Chip(
-                          label: Text(
-                            e.name,
-                            style: TextStyle(
-                                color: checked
-                                    ? const Color(0xFF0A9471)
-                                    : Color.fromARGB(255, 198, 86, 157)),
-                          ),
-                          backgroundColor: checked
-                              ? const Color(0xFFD0F7ED)
-                              : Color.fromARGB(255, 247, 205, 232));
+                      final checked = e.validate(rxId.value);
+                      final fg = checked
+                          ? (isDark
+                              ? const Color(0xFF34D399)
+                              : const Color(0xFF059669))
+                          : (isDark
+                              ? const Color(0xFF9CA3AF)
+                              : const Color(0xFF6B7280));
+                      final bg = checked
+                          ? const Color(0xFF10B981)
+                              .withOpacity(isDark ? 0.16 : 0.10)
+                          : (isDark
+                              ? const Color(0xFF262D3B)
+                              : const Color(0xFFF3F6FA));
+                      final border = checked
+                          ? const Color(0xFF10B981)
+                              .withOpacity(isDark ? 0.35 : 0.25)
+                          : (isDark
+                              ? const Color(0xFF353E50)
+                              : const Color(0xFFE2E8F0));
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: bg,
+                          borderRadius: BorderRadius.circular(7),
+                          border: Border.all(color: border, width: 1),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              checked
+                                  ? Icons.check_circle_rounded
+                                  : Icons.radio_button_unchecked_rounded,
+                              size: 13.5,
+                              color: fg,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              e.name,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight:
+                                    checked ? FontWeight.w500 : FontWeight.w400,
+                                color: fg,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
                     }).toList(),
-                  )).marginOnly(bottom: 8)
-              : SizedBox.shrink(),
+                  );
+                }).marginOnly(bottom: 8)
+              : const SizedBox.shrink(),
           // NOT use Offstage to wrap LinearProgressIndicator
           if (isInProgress) const LinearProgressIndicator(),
         ],

@@ -455,125 +455,204 @@ class _CmHeaderState extends State<_CmHeader>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final primary =
+        isDark ? const Color(0xFF4C9AFF) : const Color(0xFF2B7DE9);
+    final cardBg = isDark ? const Color(0xFF222834) : Colors.white;
+    final borderColor =
+        isDark ? const Color(0xFF2F3747) : const Color(0xFFE3E8F1);
+    final titleColor =
+        isDark ? const Color(0xFFF3F4F6) : const Color(0xFF111827);
+    final subColor =
+        isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+
+    final Color statusColor;
+    final String statusText;
+    if (client.authorized) {
+      if (client.disconnected) {
+        statusColor = const Color(0xFF9CA3AF);
+        statusText = translate("Disconnected");
+      } else {
+        statusColor = const Color(0xFF10B981);
+        statusText = translate("Connected");
+      }
+    } else {
+      statusColor = const Color(0xFFF59E0B);
+      statusText = "${translate("Request access to your device")}...";
+    }
+
+    String? typeBadge;
+    if (client.type_() == ClientType.terminal) {
+      typeBadge = translate("Terminal");
+    } else if (client.type_() == ClientType.file) {
+      typeBadge = translate("Transfer file");
+    } else if (client.type_() == ClientType.camera) {
+      typeBadge = translate("View camera");
+    } else if (client.portForward.isNotEmpty) {
+      typeBadge = "Port Forward: ${client.portForward}";
+    }
+
+    final showSideToggle = client.authorized &&
+        (client.type_() == ClientType.remote ||
+            client.type_() == ClientType.file ||
+            client.type_() == ClientType.camera);
+
     return Container(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10.0),
-        gradient: LinearGradient(
-          begin: Alignment.topRight,
-          end: Alignment.bottomLeft,
-          colors: [
-            Color(0xff00bfe1),
-            Color(0xff0071ff),
-          ],
-        ),
+        color: cardBg,
+        borderRadius: BorderRadius.circular(12.0),
+        border: Border.all(color: borderColor, width: 1),
+        boxShadow: isDark
+            ? null
+            : [
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.035),
+                  blurRadius: 8,
+                  offset: const Offset(0, 2),
+                ),
+              ],
       ),
-      margin: EdgeInsets.symmetric(horizontal: 5.0, vertical: 10.0),
-      padding: EdgeInsets.only(
-        top: 10.0,
-        bottom: 10.0,
-        left: 10.0,
-        right: 5.0,
-      ),
-      child: Row(
+      margin: const EdgeInsets.fromLTRB(4.0, 8.0, 4.0, 6.0),
+      padding: const EdgeInsets.all(12.0),
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _buildClientAvatar().marginOnly(right: 10.0),
-          Expanded(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.start,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                FittedBox(
-                    child: Text(
-                  client.name,
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 20,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  maxLines: 1,
-                )),
-                FittedBox(
-                  child: Text(
-                    "(${client.peerId})",
-                    style: TextStyle(color: Colors.white, fontSize: 14),
-                  ),
-                ),
-                if (client.type_() == ClientType.terminal)
-                  FittedBox(
-                    child: Text(
-                      translate("Terminal"),
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
-                  ),
-                if (client.type_() == ClientType.file)
-                  FittedBox(
-                    child: Text(
-                      translate("Transfer file"),
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
-                  ),
-                if (client.type_() == ClientType.camera)
-                  FittedBox(
-                    child: Text(
-                      translate("View camera"),
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
-                  ),
-                if (client.portForward.isNotEmpty)
-                  FittedBox(
-                    child: Text(
-                      "Port Forward: ${client.portForward}",
-                      style: TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
-                  ),
-                SizedBox(height: 10.0),
-                FittedBox(
-                    child: Row(
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              _buildClientAvatar(isDark, primary).marginOnly(right: 10.0),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      client.authorized
-                          ? client.disconnected
-                              ? translate("Disconnected")
-                              : translate("Connected")
-                          : "${translate("Request access to your device")}...",
-                      style: TextStyle(color: Colors.white),
-                    ).marginOnly(right: 8.0),
-                    if (client.authorized)
-                      Obx(
-                        () => Text(
-                          formatDurationToTime(
-                            Duration(seconds: _time.value),
-                          ),
-                          style: TextStyle(color: Colors.white),
+                      client.name.isNotEmpty ? client.name : client.peerId,
+                      style: TextStyle(
+                        color: titleColor,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 15,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      client.peerId,
+                      style: TextStyle(
+                        color: subColor,
+                        fontSize: 12,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    if (typeBadge != null) ...[
+                      const SizedBox(height: 4),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 1.5),
+                        decoration: BoxDecoration(
+                          color: primary.withOpacity(isDark ? 0.16 : 0.10),
+                          borderRadius: BorderRadius.circular(5),
                         ),
-                      )
+                        child: Text(
+                          typeBadge,
+                          style: TextStyle(
+                            color: primary,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
                   ],
-                ))
+                ),
+              ),
+              if (showSideToggle)
+                Material(
+                  type: MaterialType.transparency,
+                  child: Tooltip(
+                    message: client.type_() == ClientType.file
+                        ? translate('Transfer file')
+                        : translate('Chat'),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => checkClickTime(client.id, () {
+                        if (client.type_() == ClientType.file) {
+                          gFFI.chatModel.toggleCMFilePage();
+                        } else {
+                          gFFI.chatModel.toggleCMChatPage(
+                              MessageKey(client.peerId, client.id));
+                        }
+                      }),
+                      child: Container(
+                        width: 32,
+                        height: 32,
+                        decoration: BoxDecoration(
+                          color: primary.withOpacity(isDark ? 0.16 : 0.10),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          client.type_() == ClientType.file
+                              ? Icons.folder_outlined
+                              : Icons.chat_bubble_outline_rounded,
+                          size: 16,
+                          color: primary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+            decoration: BoxDecoration(
+              color: statusColor.withOpacity(isDark ? 0.14 : 0.10),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: statusColor,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    statusText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: isDark ? Colors.white.withOpacity(0.9) : titleColor,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                if (client.authorized)
+                  Obx(
+                    () => Text(
+                      formatDurationToTime(Duration(seconds: _time.value)),
+                      style: TextStyle(
+                        color: subColor,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
-          Offstage(
-            offstage: !client.authorized ||
-                (client.type_() != ClientType.remote &&
-                    client.type_() != ClientType.file &&
-                    client.type_() != ClientType.camera),
-            child: IconButton(
-              onPressed: () => checkClickTime(client.id, () {
-                if (client.type_() == ClientType.file) {
-                  gFFI.chatModel.toggleCMFilePage();
-                } else {
-                  gFFI.chatModel
-                      .toggleCMChatPage(MessageKey(client.peerId, client.id));
-                }
-              }),
-              icon: SvgPicture.asset(client.type_() == ClientType.file
-                  ? 'assets/file_transfer.svg'
-                  : 'assets/chat2.svg'),
-              splashRadius: kDesktopIconButtonSplashRadius,
-            ),
-          )
         ],
       ),
     );
@@ -582,31 +661,35 @@ class _CmHeaderState extends State<_CmHeader>
   @override
   bool get wantKeepAlive => true;
 
-  Widget _buildClientAvatar() {
+  Widget _buildClientAvatar(bool isDark, Color primary) {
     return buildAvatarWidget(
           avatar: client.avatar,
-          size: 70,
-          borderRadius: 15,
-          fallback: _buildInitialAvatar(),
+          size: 46,
+          borderRadius: 12,
+          fallback: _buildInitialAvatar(isDark, primary),
         ) ??
-        _buildInitialAvatar();
+        _buildInitialAvatar(isDark, primary);
   }
 
-  Widget _buildInitialAvatar() {
+  Widget _buildInitialAvatar(bool isDark, Color primary) {
+    final trimmed = client.name.trim();
+    final initial = trimmed.isNotEmpty
+        ? String.fromCharCode(trimmed.runes.first).toUpperCase()
+        : '?';
     return Container(
-      width: 70,
-      height: 70,
+      width: 46,
+      height: 46,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: str2color(client.name),
-        borderRadius: BorderRadius.circular(15.0),
+        color: primary.withOpacity(isDark ? 0.18 : 0.11),
+        borderRadius: BorderRadius.circular(12.0),
       ),
       child: Text(
-        client.name.isNotEmpty ? client.name[0] : '?',
+        initial,
         style: TextStyle(
-          fontWeight: FontWeight.bold,
-          color: Colors.white,
-          fontSize: 55,
+          fontWeight: FontWeight.w700,
+          color: primary,
+          fontSize: 20,
         ),
       ),
     );
@@ -627,32 +710,40 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
   Widget buildPermissionIcon(bool enabled, IconData iconData,
       Function(bool)? onTap, String tooltipText,
       {required bool canModify}) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final primary =
+        isDark ? const Color(0xFF4C9AFF) : const Color(0xFF2B7DE9);
+    final offBg = isDark ? const Color(0xFF2A3140) : const Color(0xFFF2F5FA);
+    final offBorder =
+        isDark ? const Color(0xFF353E50) : const Color(0xFFE3E8F1);
+    final offIcon =
+        isDark ? const Color(0xFF6B7280) : const Color(0xFF94A3B8);
+
     return Tooltip(
       message: "$tooltipText: ${enabled ? "ON" : "OFF"}",
       waitDuration: Duration.zero,
-      child: Container(
-        decoration: BoxDecoration(
-          color: enabled
-              ? (canModify ? MyTheme.accent : MyTheme.accent.withOpacity(0.6))
-              : Colors.grey[700],
+      child: Material(
+        color: enabled
+            ? (canModify ? primary : primary.withOpacity(0.55))
+            : offBg,
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(10.0),
+          side: enabled
+              ? BorderSide.none
+              : BorderSide(color: offBorder, width: 1),
         ),
-        padding: EdgeInsets.all(8.0),
+        clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: canModify
               ? () =>
                   checkClickTime(widget.client.id, () => onTap?.call(!enabled))
               : null,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: [
-              Expanded(
-                child: Icon(
-                  iconData,
-                  color: Colors.white,
-                ),
-              ),
-            ],
+          child: Center(
+            child: Icon(
+              iconData,
+              size: 20,
+              color: enabled ? Colors.white : offIcon,
+            ),
           ),
         ),
       ),
@@ -661,40 +752,60 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
 
   @override
   Widget build(BuildContext context) {
-    final crossAxisCount = 4;
-    final spacing = 10.0;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final primary =
+        isDark ? const Color(0xFF4C9AFF) : const Color(0xFF2B7DE9);
+    final cardBg = isDark ? const Color(0xFF222834) : Colors.white;
+    final borderColor =
+        isDark ? const Color(0xFF2F3747) : const Color(0xFFE3E8F1);
+    final labelColor =
+        isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+
+    const crossAxisCount = 4;
+    const spacing = 8.0;
     final canModifyPermission =
         bind.mainGetBuildinOption(key: kOptionEnablePermChangeInAcceptWindow) !=
             'N';
     return Container(
       width: double.infinity,
-      height: 160.0,
-      margin: EdgeInsets.all(5.0),
-      padding: EdgeInsets.all(5.0),
+      height: 156.0,
+      margin: const EdgeInsets.fromLTRB(4.0, 4.0, 4.0, 6.0),
+      padding: const EdgeInsets.fromLTRB(10.0, 10.0, 10.0, 10.0),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10.0),
-        color: Theme.of(context).colorScheme.background,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.2),
-            spreadRadius: 1,
-            blurRadius: 1,
-            offset: Offset(0, 1.5),
-          ),
-        ],
+        borderRadius: BorderRadius.circular(12.0),
+        color: cardBg,
+        border: Border.all(color: borderColor, width: 1),
+        boxShadow: isDark
+            ? null
+            : [
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.025),
+                  blurRadius: 6,
+                  offset: const Offset(0, 2),
+                ),
+              ],
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            translate("Permissions"),
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-            textAlign: TextAlign.center,
-          ).marginOnly(left: 4.0, bottom: 8.0),
+          Row(
+            children: [
+              Icon(Icons.shield_outlined, size: 14, color: primary),
+              const SizedBox(width: 6),
+              Text(
+                translate("Permissions"),
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: labelColor,
+                ),
+              ),
+            ],
+          ).marginOnly(bottom: 8.0),
           Expanded(
             child: GridView.count(
               crossAxisCount: crossAxisCount,
-              padding: EdgeInsets.symmetric(horizontal: spacing),
+              padding: EdgeInsets.zero,
               mainAxisSpacing: spacing,
               crossAxisSpacing: spacing,
               children: client.type_() == ClientType.camera
@@ -1010,9 +1121,9 @@ class _CmControlPanel extends StatelessWidget {
         Offstage(
           offstage: !client.fromSwitch,
           child: buildButton(context,
-              color: Colors.purple,
+              color: const Color(0xFF6366F1),
               onClick: () => handleSwitchBack(context),
-              icon: Icon(Icons.reply, color: Colors.white),
+              icon: const Icon(Icons.reply_rounded, color: Colors.white, size: 15),
               text: "Switch Sides",
               textColor: Colors.white),
         ),
@@ -1025,7 +1136,7 @@ class _CmControlPanel extends StatelessWidget {
               handleElevate(context);
               windowManager.minimize();
             },
-            icon: Icon(
+            icon: const Icon(
               Icons.security_rounded,
               color: Colors.white,
               size: 14,
@@ -1038,10 +1149,10 @@ class _CmControlPanel extends StatelessWidget {
           children: [
             Expanded(
               child: buildButton(context,
-                  color: Colors.redAccent,
+                  color: const Color(0xFFDC2626),
                   onClick: handleDisconnect,
                   text: 'Disconnect',
-                  icon: Icon(
+                  icon: const Icon(
                     Icons.link_off_rounded,
                     color: Colors.white,
                     size: 14,
@@ -1069,6 +1180,7 @@ class _CmControlPanel extends StatelessWidget {
   }
 
   buildUnAuthorized(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final bool canElevate = bind.cmCanElevate();
     final model = Provider.of<ServerModel>(context);
     final showElevation = canElevate &&
@@ -1078,18 +1190,24 @@ class _CmControlPanel extends StatelessWidget {
                 key: kOptionHideElevateButtonInAcceptWindow) !=
             'Y';
     final showAccept = model.approveMode != 'password';
+    final cancelBg = isDark ? const Color(0xFF222834) : Colors.white;
+    final cancelBorder =
+        isDark ? const Color(0xFF353E50) : const Color(0xFFD5DCE8);
+    final cancelText =
+        isDark ? const Color(0xFFE5E7EB) : const Color(0xFF374151);
+
     return Column(
       mainAxisAlignment: MainAxisAlignment.end,
       children: [
         Offstage(
           offstage: !showElevation || !showAccept,
-          child: buildButton(context, color: Colors.green[700], onClick: () {
+          child: buildButton(context, color: const Color(0xFF059669), onClick: () {
             handleAccept(context);
             handleElevate(context);
             windowManager.minimize();
           },
               text: 'Accept and Elevate',
-              icon: Icon(
+              icon: const Icon(
                 Icons.security_rounded,
                 color: Colors.white,
                 size: 14,
@@ -1120,11 +1238,11 @@ class _CmControlPanel extends StatelessWidget {
             Expanded(
               child: buildButton(
                 context,
-                color: Colors.transparent,
-                border: Border.all(color: Colors.grey),
+                color: cancelBg,
+                border: Border.all(color: cancelBorder, width: 1),
                 onClick: handleDisconnect,
                 text: 'Cancel',
-                textColor: null,
+                textColor: cancelText,
               ),
             ),
           ],
@@ -1144,44 +1262,67 @@ class _CmControlPanel extends StatelessWidget {
       GestureTapDownCallback? onTapDown}) {
     assert(!(onClick == null && onTapDown == null));
     Widget textWidget;
+    final labelStyle = TextStyle(
+      color: textColor,
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+    );
     if (icon != null) {
-      textWidget = Text(
-        translate(text),
-        style: TextStyle(color: textColor),
-        textAlign: TextAlign.center,
+      textWidget = Flexible(
+        child: Text(
+          translate(text),
+          style: labelStyle,
+          textAlign: TextAlign.center,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
       );
     } else {
       textWidget = Expanded(
         child: Text(
           translate(text),
-          style: TextStyle(color: textColor),
+          style: labelStyle,
           textAlign: TextAlign.center,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
         ),
       );
     }
-    final borderRadius = BorderRadius.circular(10.0);
-    final btn = Container(
-      height: 28,
-      decoration: BoxDecoration(
-          color: color, borderRadius: borderRadius, border: border),
-      child: InkWell(
+    final borderRadius = BorderRadius.circular(9.0);
+    final btn = Material(
+      color: color ?? Colors.transparent,
+      shape: RoundedRectangleBorder(
         borderRadius: borderRadius,
-        onTap: () {
-          if (onClick == null) return;
-          checkClickTime(client.id, onClick);
-        },
-        onTapDown: (details) {
-          if (onTapDown == null) return;
-          checkClickTime(client.id, () {
-            onTapDown.call(details);
-          });
-        },
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Offstage(offstage: icon == null, child: icon).marginOnly(right: 5),
-            textWidget,
-          ],
+        side: border is Border ? border.top : BorderSide.none,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: SizedBox(
+        height: 34,
+        child: InkWell(
+          borderRadius: borderRadius,
+          onTap: () {
+            if (onClick == null) return;
+            checkClickTime(client.id, onClick);
+          },
+          onTapDown: (details) {
+            if (onTapDown == null) return;
+            checkClickTime(client.id, () {
+              onTapDown.call(details);
+            });
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (icon != null) ...[
+                  icon,
+                  const SizedBox(width: 5),
+                ],
+                textWidget,
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -1261,11 +1402,16 @@ class __FileTransferLogPageState extends State<_FileTransferLogPage> {
   }
 
   Widget generateCard(Widget child) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.all(
-          Radius.circular(15.0),
+        color: isDark ? const Color(0xFF222834) : Colors.white,
+        borderRadius: const BorderRadius.all(
+          Radius.circular(10.0),
+        ),
+        border: Border.all(
+          color: isDark ? const Color(0xFF2F3747) : const Color(0xFFE3E8F1),
+          width: 1,
         ),
       ),
       child: child,

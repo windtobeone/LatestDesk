@@ -860,5 +860,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Not logged in", "未登录"),
         ("Sign in to sync address book", "登录以同步地址簿与设备"),
         ("End-to-end encrypted", "端到端加密"),
+        ("Copy ID and Password", "一键复制 ID 和密码"),
     ].iter().cloned().collect();
 }
