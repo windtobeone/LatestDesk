@@ -103,6 +103,8 @@ class _PeerTabPageState extends State<PeerTabPage>
     }
   }
 
+  static const double _kSingleRowHeaderMinWidth = 740.0;
+
   @override
   Widget build(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
@@ -114,10 +116,13 @@ class _PeerTabPageState extends State<PeerTabPage>
       textBaseline: TextBaseline.ideographic,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Obx(() => SizedBox(
-              height: stateGlobal.isPortrait.isTrue ? 32 : 36,
+        Obx(() {
+          final isPortrait = stateGlobal.isPortrait.isTrue;
+          if (isPortrait || model.multiSelectionMode) {
+            return SizedBox(
+              height: isPortrait ? 32 : 36,
               child: Container(
-                padding: stateGlobal.isPortrait.isTrue
+                padding: isPortrait
                     ? const EdgeInsets.symmetric(horizontal: 2)
                     : null,
                 child: selectionWrap(Row(
@@ -126,20 +131,77 @@ class _PeerTabPageState extends State<PeerTabPage>
                     Expanded(
                         child: visibleContextMenuListener(
                             _createSwitchBar(context))),
-                    if (stateGlobal.isPortrait.isTrue)
+                    if (isPortrait)
                       ..._portraitRightActions(context)
                     else
                       ..._landscapeRightActions(context)
                   ],
                 )),
               ),
-            ).paddingOnly(right: stateGlobal.isPortrait.isTrue ? 0 : 4)),
+            ).paddingOnly(right: isPortrait ? 0 : 4);
+          }
+          return LayoutBuilder(
+            builder: (context, constraints) {
+              final singleRow =
+                  constraints.maxWidth >= _kSingleRowHeaderMinWidth;
+              if (singleRow) {
+                return SizedBox(
+                  height: 36,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: visibleContextMenuListener(
+                          _createSwitchBar(context, rightPadding: 10),
+                        ),
+                      ),
+                      ..._landscapeRightActions(context, searchWidth: 184),
+                    ],
+                  ),
+                ).paddingOnly(right: 4);
+              }
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
+                    height: 34,
+                    child: visibleContextMenuListener(
+                      _createSwitchBar(context, rightPadding: 0),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  SizedBox(
+                    height: 34,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 260),
+                              child: const PeerSearchBar(width: null),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        ..._landscapeRightActions(context,
+                            includeSearch: false),
+                      ],
+                    ),
+                  ),
+                ],
+              ).paddingOnly(right: 4);
+            },
+          );
+        }),
         _createPeersView(),
       ],
     );
   }
 
-  Widget _createSwitchBar(BuildContext context) {
+  Widget _createSwitchBar(BuildContext context, {double rightPadding = 10}) {
     final model = Provider.of<PeerTabModel>(context);
     final isPortrait = stateGlobal.isPortrait.isTrue;
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -211,7 +273,7 @@ class _PeerTabPageState extends State<PeerTabPage>
 
     var counter = -1;
     return Padding(
-      padding: const EdgeInsets.only(right: 10),
+      padding: EdgeInsets.only(right: rightPadding),
       child: ReorderableListView(
         buildDefaultDragHandles: false,
         onReorder: model.reorder,
@@ -230,7 +292,7 @@ class _PeerTabPageState extends State<PeerTabPage>
             index: counter,
             child: Center(
               child: Padding(
-                padding: const EdgeInsets.only(right: 6),
+                padding: const EdgeInsets.only(right: 4),
                 child: Obx(() {
                   final isHovered = hover.value;
                   return Tooltip(
@@ -252,7 +314,7 @@ class _PeerTabPageState extends State<PeerTabPage>
                             duration: const Duration(milliseconds: 140),
                             curve: Curves.easeOut,
                             height: 32,
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            padding: const EdgeInsets.symmetric(horizontal: 9),
                             decoration: BoxDecoration(
                               color: selected
                                   ? activePillBg
@@ -691,10 +753,14 @@ class _PeerTabPageState extends State<PeerTabPage>
       !gFFI.abModel.legacyMode.value &&
       gFFI.abModel.current.canWrite();
 
-  List<Widget> _landscapeRightActions(BuildContext context) {
+  List<Widget> _landscapeRightActions(
+    BuildContext context, {
+    bool includeSearch = true,
+    double searchWidth = 184,
+  }) {
     final model = Provider.of<PeerTabModel>(context);
     return [
-      const PeerSearchBar().marginOnly(right: 8),
+      if (includeSearch) PeerSearchBar(width: searchWidth).marginOnly(right: 8),
       _createRefresh(
           index: PeerTabIndex.ab, loading: gFFI.abModel.currentAbLoading),
       _createRefresh(
@@ -804,7 +870,8 @@ class _PeerTabPageState extends State<PeerTabPage>
 }
 
 class PeerSearchBar extends StatefulWidget {
-  const PeerSearchBar({Key? key}) : super(key: key);
+  final double? width;
+  const PeerSearchBar({Key? key, this.width = 184}) : super(key: key);
 
   @override
   State<StatefulWidget> createState() => _PeerSearchBarState();
@@ -882,29 +949,30 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
     final textColor =
         isDark ? const Color(0xFFF3F4F6) : const Color(0xFF111827);
 
-    return Obx(() => AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          width: _focused.value ? 196 : 168,
-          height: 32,
-          decoration: BoxDecoration(
-            color: fillColor,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: _focused.value ? focusBorder : idleBorder,
-              width: _focused.value ? 1.4 : 1,
-            ),
+    return Obx(() {
+      final focused = _focused.value;
+      return Container(
+        width: widget.width,
+        height: 32,
+        decoration: BoxDecoration(
+          color: fillColor,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: focused ? focusBorder : idleBorder,
+            width: focused ? 1.4 : 1,
           ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(left: 8, right: 5),
-                child: Icon(
-                  Icons.search_rounded,
-                  size: 16,
-                  color: _focused.value ? focusBorder : iconColor,
-                ),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(left: 8, right: 5),
+              child: Icon(
+                Icons.search_rounded,
+                size: 16,
+                color: focused ? focusBorder : iconColor,
               ),
+            ),
               Expanded(
                 child: TextField(
                   controller: peerSearchTextController,
@@ -962,7 +1030,8 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
               ),
             ],
           ),
-        ));
+        );
+    });
   }
 
   Widget _buildMobileSearchBar(BuildContext context) {

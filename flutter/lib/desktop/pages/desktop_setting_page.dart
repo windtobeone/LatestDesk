@@ -503,14 +503,17 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
                               ),
                             ),
                           ),
-                          AnimatedContainer(
-                            duration: const Duration(milliseconds: 140),
+                          SizedBox(
+                            width: 20,
                             height: 2.5,
-                            width: selected ? 20 : 0,
-                            decoration: BoxDecoration(
-                              color: selected ? accent : Colors.transparent,
-                              borderRadius: BorderRadius.circular(2),
-                            ),
+                            child: selected
+                                ? DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      color: accent,
+                                      borderRadius: BorderRadius.circular(2),
+                                    ),
+                                  )
+                                : null,
                           ),
                         ],
                       ),

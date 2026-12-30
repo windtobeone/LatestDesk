@@ -310,19 +310,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
             const Expanded(
               child: OnlineStatusWidget(),
             ),
-            Tooltip(
-              message: translate('End-to-end encrypted'),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: Icon(
-                  Icons.verified_user_outlined,
-                  size: 15,
-                  color: palette.textMuted,
-                ),
-              ),
-            ),
             if (!bind.isDisableSettings()) ...[
-              const SizedBox(width: 2),
               Obx(() {
                 final active = DesktopHomePage.rightPaneSettingsOpen.value;
                 return Tooltip(
