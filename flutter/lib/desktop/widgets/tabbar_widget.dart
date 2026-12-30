@@ -660,19 +660,26 @@ class _DesktopTabState extends State<DesktopTab>
                         )),
                     Offstage(
                       offstage: kUseCompatibleUiMode || isMacOS,
-                      child: Row(children: [
-                        Offstage(
-                          offstage: !showLogo,
-                          child: loadIcon(16),
-                        ),
-                        Offstage(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Offstage(
+                            offstage: !showLogo,
+                            child: loadIcon(18),
+                          ),
+                          Offstage(
                             offstage: !showTitle,
-                            child: const Text(
-                              "RustDesk",
-                              style: TextStyle(fontSize: 13),
-                            ).marginOnly(left: 2))
-                      ]).marginOnly(
-                        left: 5,
+                            child: Text(
+                              bind.mainGetAppNameSync(),
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ).marginOnly(left: 7),
+                          ),
+                        ],
+                      ).marginOnly(
+                        left: 10,
                         right: 10,
                       ),
                     ),

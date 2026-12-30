@@ -83,13 +83,21 @@ class DesktopSettingPage extends StatefulWidget {
     SettingsTabKey.about,
   ];
 
-  DesktopSettingPage({Key? key, required this.initialTabkey}) : super(key: key);
+  final bool embedded;
+  final VoidCallback? onClose;
+
+  DesktopSettingPage({
+    Key? key,
+    required this.initialTabkey,
+    this.embedded = false,
+    this.onClose,
+  }) : super(key: key);
 
   @override
   State<DesktopSettingPage> createState() =>
       _DesktopSettingPageState(initialTabkey);
 
-  static void switch2page(SettingsTabKey page) {
+  static void jumpToTabIfMounted(SettingsTabKey page) {
     try {
       int index = tabKeys.indexOf(page);
       if (index == -1) {
@@ -97,13 +105,35 @@ class DesktopSettingPage extends StatefulWidget {
       }
       if (Get.isRegistered<PageController>(tag: _kSettingPageControllerTag) &&
           Get.isRegistered<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag)) {
-        DesktopTabPage.onAddSetting(initialPage: page);
         PageController controller =
             Get.find<PageController>(tag: _kSettingPageControllerTag);
         Rx<SettingsTabKey> selected =
             Get.find<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag);
         selected.value = page;
-        controller.jumpToPage(index);
+        if (controller.hasClients) {
+          controller.jumpToPage(index);
+        }
+      }
+    } catch (e) {
+      debugPrintStack(label: '$e');
+    }
+  }
+
+  static void switch2page(SettingsTabKey page) {
+    try {
+      int index = tabKeys.indexOf(page);
+      if (index == -1) {
+        return;
+      }
+      if (!isWeb && !bind.isIncomingOnly()) {
+        DesktopTabPage.onAddSetting(initialPage: page);
+        jumpToTabIfMounted(page);
+        return;
+      }
+      if (Get.isRegistered<PageController>(tag: _kSettingPageControllerTag) &&
+          Get.isRegistered<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag)) {
+        DesktopTabPage.onAddSetting(initialPage: page);
+        jumpToTabIfMounted(page);
       } else {
         DesktopTabPage.onAddSetting(initialPage: page);
       }
@@ -250,7 +280,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     return children;
   }
 
-  Widget _buildBlock({required List<Widget> children}) {
+  Widget _buildBlock({required Widget child}) {
     // check both mouseMoveTime and videoConnCount
     return Obx(() {
       final videoConnBlock =
@@ -261,7 +291,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           mask: false,
           use: canBeBlocked,
           child: preventMouseKeyBuilder(
-            child: Row(children: children),
+            child: child,
             block: videoConnBlock,
           ),
         ),
@@ -279,13 +309,6 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     final bgImage = getDiyBackgroundImage();
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    final leftMenuChild = Column(
-      children: [
-        _header(context),
-        Flexible(child: _listView(tabs: _settingTabs())),
-      ],
-    );
-
     final rightContentChild = PageView(
       controller: controller,
       physics: const NeverScrollableScrollPhysics(),
@@ -296,38 +319,205 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
         isDark ? const Color(0xFF1A1E26) : const Color(0xFFF7F9FC);
     final contentCanvasBg =
         isDark ? const Color(0xFF141820) : const Color(0xFFF2F5FA);
+    final headerBg = isDark ? const Color(0xFF1A1E26) : Colors.white;
     final dividerColor =
         isDark ? const Color(0xFF2A3140) : const Color(0xFFEAEFF7);
+
+    if (widget.embedded) {
+      return Material(
+        color: bgImage != null ? Colors.transparent : contentCanvasBg,
+        child: _buildBlock(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                color: bgImage != null ? Colors.transparent : headerBg,
+                padding: const EdgeInsets.fromLTRB(22, 16, 16, 0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          translate('Settings'),
+                          style: TextStyle(
+                            color: isDark
+                                ? const Color(0xFFF3F4F6)
+                                : const Color(0xFF111827),
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const Spacer(),
+                        if (widget.onClose != null)
+                          Material(
+                            type: MaterialType.transparency,
+                            child: Tooltip(
+                              message: translate('Close'),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: widget.onClose,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: isDark
+                                        ? Colors.white.withOpacity(0.06)
+                                        : const Color(0xFFF2F5FA),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.close_rounded,
+                                        size: 15,
+                                        color: isDark
+                                            ? const Color(0xFFCBD5E1)
+                                            : const Color(0xFF475569),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        translate('Close'),
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w500,
+                                          color: isDark
+                                              ? const Color(0xFFCBD5E1)
+                                              : const Color(0xFF475569),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    _buildTopTabBar(context, _settingTabs()),
+                  ],
+                ),
+              ),
+              Divider(height: 1, thickness: 1, color: dividerColor),
+              Expanded(child: rightContentChild),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final leftMenuChild = Column(
+      children: [
+        _header(context),
+        Flexible(child: _listView(tabs: _settingTabs())),
+      ],
+    );
 
     return Scaffold(
       backgroundColor: bgImage != null ? Colors.transparent : sidebarBg,
       body: _buildBlock(
-        children: <Widget>[
-          SizedBox(
-            width: _kTabWidth,
-            child: bgImage != null
-                ? buildGlassPane(
-                    child: leftMenuChild,
-                    isDark: isDark,
-                    opacity: 0.85,
-                  )
-                : leftMenuChild,
-          ),
-          VerticalDivider(width: 1, thickness: 1, color: dividerColor),
-          Expanded(
-            child: Container(
-              color: bgImage != null ? Colors.transparent : contentCanvasBg,
+        child: Row(
+          children: <Widget>[
+            SizedBox(
+              width: _kTabWidth,
               child: bgImage != null
                   ? buildGlassPane(
-                      child: rightContentChild,
+                      child: leftMenuChild,
                       isDark: isDark,
-                      opacity: 0.7,
+                      opacity: 0.85,
                     )
-                  : rightContentChild,
+                  : leftMenuChild,
             ),
-          )
-        ],
+            VerticalDivider(width: 1, thickness: 1, color: dividerColor),
+            Expanded(
+              child: Container(
+                color: bgImage != null ? Colors.transparent : contentCanvasBg,
+                child: bgImage != null
+                    ? buildGlassPane(
+                        child: rightContentChild,
+                        isDark: isDark,
+                        opacity: 0.7,
+                      )
+                    : rightContentChild,
+              ),
+            )
+          ],
+        ),
       ),
+    );
+  }
+
+  Widget _buildTopTabBar(BuildContext context, List<_TabInfo> tabs) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accent = isDark ? const Color(0xFF4C9AFF) : _accentColor;
+    final activeText =
+        isDark ? const Color(0xFFF3F4F6) : const Color(0xFF111827);
+    final inactiveText =
+        isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      physics: const ClampingScrollPhysics(),
+      child: Obx(() {
+        final current = selectedTab.value;
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: tabs.map((tab) {
+            final selected = tab.key == current;
+            final hover = false.obs;
+            return Padding(
+              padding: const EdgeInsets.only(right: 22),
+              child: Obx(() => Material(
+                    type: MaterialType.transparency,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onHover: (v) => hover.value = v,
+                      onTap: () {
+                        if (selectedTab.value != tab.key) {
+                          int index = DesktopSettingPage.tabKeys.indexOf(tab.key);
+                          if (index == -1) return;
+                          controller.jumpToPage(index);
+                        }
+                        selectedTab.value = tab.key;
+                      },
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 2, vertical: 8),
+                            child: Text(
+                              translate(tab.label),
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: selected
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                                color: selected
+                                    ? activeText
+                                    : (hover.value ? activeText : inactiveText),
+                              ),
+                            ),
+                          ),
+                          AnimatedContainer(
+                            duration: const Duration(milliseconds: 140),
+                            height: 2.5,
+                            width: selected ? 20 : 0,
+                            decoration: BoxDecoration(
+                              color: selected ? accent : Colors.transparent,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )),
+            );
+          }).toList(),
+        );
+      }),
     );
   }
 
@@ -2685,6 +2875,10 @@ class _AboutState extends State<_About> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: loadLogo(),
+              ),
               const SizedBox(
                 height: 8.0,
               ),
@@ -2773,11 +2967,13 @@ Widget _Card(
 
   return Row(
     children: [
-      Flexible(
-        child: SizedBox(
-          width: _kCardFixedWidth,
-          child: Container(
-            margin: const EdgeInsets.only(left: _kCardLeftMargin, top: 14),
+      Expanded(
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 680),
+            child: Container(
+              margin: const EdgeInsets.fromLTRB(_kCardLeftMargin, 14, _kCardLeftMargin, 0),
             decoration: BoxDecoration(
               color: bgImage != null ? cardColor.withOpacity(0.86) : cardColor,
               borderRadius: BorderRadius.circular(12),
@@ -2824,6 +3020,7 @@ Widget _Card(
             ),
           ),
         ),
+      ),
       ),
     ],
   );

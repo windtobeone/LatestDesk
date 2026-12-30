@@ -22,6 +22,11 @@ class DesktopTabPage extends StatefulWidget {
       {SettingsTabKey initialPage = SettingsTabKey.general}) {
     try {
       DesktopTabController tabController = Get.find<DesktopTabController>();
+      if (!bind.isIncomingOnly()) {
+        tabController.jumpToByKey(kTabLabelHomePage);
+        DesktopHomePage.openInlineSettings(initialPage);
+        return;
+      }
       tabController.add(TabInfo(
           key: kTabLabelSettingPage,
           label: kTabLabelSettingPage,
@@ -98,12 +103,13 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
             backgroundColor: bgImage != null ? Colors.transparent : Theme.of(context).colorScheme.background,
             body: DesktopTab(
               controller: tabController,
+              showTitle: true,
               tail: Offstage(
                 offstage: bind.isIncomingOnly() || bind.isDisableSettings(),
                 child: ActionIcon(
                   message: 'Settings',
                   icon: IconFont.menu,
-                  onTap: DesktopTabPage.onAddSetting,
+                  onTap: DesktopHomePage.toggleInlineSettings,
                   isClose: false,
                 ),
               ),

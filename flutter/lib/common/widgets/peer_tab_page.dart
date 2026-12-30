@@ -194,118 +194,110 @@ class _PeerTabPageState extends State<PeerTabPage>
           }).toList());
     }
 
-    final trackBg = isDark ? const Color(0xFF222733) : const Color(0xFFEEF2F7);
-    final trackBorder =
-        isDark ? const Color(0xFF2F3747) : const Color(0xFFE2E8F0);
-    final activePillBg = isDark ? const Color(0xFF303849) : Colors.white;
     final accentColor =
         isDark ? const Color(0xFF4C9AFF) : const Color(0xFF2B7DE9);
-    final activeTextColor =
-        isDark ? const Color(0xFFF3F4F6) : const Color(0xFF111827);
+    final activePillBg = isDark
+        ? accentColor.withOpacity(0.16)
+        : accentColor.withOpacity(0.10);
+    final activePillBorder = isDark
+        ? accentColor.withOpacity(0.35)
+        : accentColor.withOpacity(0.24);
+    final activeTextColor = accentColor;
     final inactiveColor =
         isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
     final hoverPillBg = isDark
-        ? Colors.white.withOpacity(0.05)
-        : Colors.black.withOpacity(0.04);
+        ? Colors.white.withOpacity(0.06)
+        : const Color(0xFFEEF2F7);
 
     var counter = -1;
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: Container(
-        height: 34,
-        margin: const EdgeInsets.only(right: 10),
-        padding: const EdgeInsets.all(3),
-        decoration: BoxDecoration(
-          color: trackBg,
-          borderRadius: BorderRadius.circular(9),
-          border: Border.all(color: trackBorder, width: 1),
+    return Padding(
+      padding: const EdgeInsets.only(right: 10),
+      child: ReorderableListView(
+        buildDefaultDragHandles: false,
+        onReorder: model.reorder,
+        scrollDirection: Axis.horizontal,
+        physics: const ClampingScrollPhysics(),
+        proxyDecorator: (child, index, animation) => Material(
+          color: Colors.transparent,
+          child: child,
         ),
-        child: ReorderableListView(
-          shrinkWrap: true,
-          buildDefaultDragHandles: false,
-          onReorder: model.reorder,
-          scrollDirection: Axis.horizontal,
-          physics: const ClampingScrollPhysics(),
-          proxyDecorator: (child, index, animation) => Material(
-            color: Colors.transparent,
-            child: child,
-          ),
-          children: model.visibleEnabledOrderedIndexs.map((t) {
-            final selected = model.currentTab == t;
-            final hover = false.obs;
-            counter += 1;
-            return ReorderableDragStartListener(
-              key: ValueKey(t),
-              index: counter,
-              child: Obx(() => Tooltip(
-                    preferBelow: false,
-                    message: model.tabTooltip(t),
-                    child: Material(
-                      type: MaterialType.transparency,
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(7),
-                        onTap: isOptionFixed(kOptionPeerTabIndex)
-                            ? null
-                            : () async {
-                                await handleTabSelection(t);
-                                await bind.setLocalFlutterOption(
-                                    k: kOptionPeerTabIndex, v: t.toString());
-                              },
-                        onHover: (value) => hover.value = value,
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 140),
-                          curve: Curves.easeOut,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 0),
-                          decoration: BoxDecoration(
-                            color: selected
-                                ? activePillBg
-                                : (hover.value
-                                    ? hoverPillBg
-                                    : Colors.transparent),
-                            borderRadius: BorderRadius.circular(6.5),
-                            boxShadow: selected && !isDark
-                                ? [
-                                    BoxShadow(
-                                      color: Colors.black.withOpacity(0.06),
-                                      blurRadius: 4,
-                                      offset: const Offset(0, 1),
-                                    ),
-                                  ]
-                                : null,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              Icon(
-                                model.tabIcon(t),
-                                size: 15,
-                                color: selected ? accentColor : inactiveColor,
+        children: model.visibleEnabledOrderedIndexs.map((t) {
+          final selected = model.currentTab == t;
+          final hover = false.obs;
+          counter += 1;
+          return ReorderableDragStartListener(
+            key: ValueKey(t),
+            index: counter,
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: Obx(() => Tooltip(
+                      preferBelow: false,
+                      message: model.tabTooltip(t),
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: isOptionFixed(kOptionPeerTabIndex)
+                              ? null
+                              : () async {
+                                  await handleTabSelection(t);
+                                  await bind.setLocalFlutterOption(
+                                      k: kOptionPeerTabIndex, v: t.toString());
+                                },
+                          onHover: (value) => hover.value = value,
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 140),
+                            curve: Curves.easeOut,
+                            height: 32,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            decoration: BoxDecoration(
+                              color: selected
+                                  ? activePillBg
+                                  : (hover.value
+                                      ? hoverPillBg
+                                      : Colors.transparent),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: selected
+                                    ? activePillBorder
+                                    : Colors.transparent,
+                                width: 1,
                               ),
-                              const SizedBox(width: 5),
-                              Text(
-                                model.tabTooltip(t),
-                                maxLines: 1,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: selected
-                                      ? FontWeight.w600
-                                      : FontWeight.w500,
-                                  color: selected
-                                      ? activeTextColor
-                                      : inactiveColor,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  model.tabIcon(t),
+                                  size: 15,
+                                  color: selected ? accentColor : inactiveColor,
                                 ),
-                              ),
-                            ],
+                                const SizedBox(width: 5),
+                                Text(
+                                  model.tabTooltip(t),
+                                  maxLines: 1,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: selected
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                    color: selected
+                                        ? activeTextColor
+                                        : inactiveColor,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  )),
-            );
-          }).toList(),
-        ),
+                    )),
+              ),
+            ),
+          );
+        }).toList(),
       ),
     );
   }
@@ -928,6 +920,8 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
                     hintText: translate('Search'),
                     hintStyle: TextStyle(fontSize: 12.5, color: iconColor),
                     border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
                     filled: false,
                     fillColor: Colors.transparent,
                     isDense: true,

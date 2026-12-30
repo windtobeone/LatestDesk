@@ -401,14 +401,6 @@ class MyTheme {
               borderRadius: BorderRadius.circular(8),
               borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
             ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-              borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-              borderSide: const BorderSide(color: MyTheme.accent, width: 1.5),
-            ),
           )
         : null,
     textTheme: const TextTheme(
@@ -507,14 +499,6 @@ class MyTheme {
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(8),
               borderSide: const BorderSide(color: Color(0xFF2F3747)),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-              borderSide: const BorderSide(color: Color(0xFF2F3747)),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-              borderSide: const BorderSide(color: Color(0xFF4C9AFF), width: 1.5),
             ),
           )
         : null,
@@ -3967,24 +3951,31 @@ Widget buildPresetPasswordWarningMobile() {
   }
 }
 
-Widget buildPresetPasswordWarning() {
-  return FutureBuilder<bool>(
-    future: bind.isPresetPassword(),
-    builder: (BuildContext context, AsyncSnapshot<bool> snapshot) {
-      if (snapshot.connectionState == ConnectionState.waiting) {
-        return CircularProgressIndicator(); // Show a loading spinner while waiting for the Future to complete
-      } else if (snapshot.hasError) {
-        return Text(
-            'Error: ${snapshot.error}'); // Show an error message if the Future completed with an error
-      } else if (snapshot.hasData && snapshot.data == true) {
-        return _buildPresetPasswordWarning();
-      } else {
-        return SizedBox
-            .shrink(); // Show nothing if the Future completed with false or null
-      }
-    },
-  );
+class _PresetPasswordWarning extends StatefulWidget {
+  const _PresetPasswordWarning();
+
+  @override
+  State<_PresetPasswordWarning> createState() => _PresetPasswordWarningState();
 }
+
+class _PresetPasswordWarningState extends State<_PresetPasswordWarning> {
+  late final Future<bool> _future = bind.isPresetPassword();
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<bool>(
+      future: _future,
+      builder: (BuildContext context, AsyncSnapshot<bool> snapshot) {
+        if (snapshot.hasData && snapshot.data == true) {
+          return _buildPresetPasswordWarning();
+        }
+        return const SizedBox.shrink();
+      },
+    );
+  }
+}
+
+Widget buildPresetPasswordWarning() => const _PresetPasswordWarning();
 
 // https://github.com/leanflutter/window_manager/blob/87dd7a50b4cb47a375b9fc697f05e56eea0a2ab3/lib/src/widgets/virtual_window_frame.dart#L44
 Widget buildVirtualWindowFrame(BuildContext context, Widget child) {

@@ -28,7 +28,6 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
-import '../widgets/button.dart';
 
 class _HomePalette {
   final bool isDark;
@@ -65,6 +64,32 @@ class _HomePalette {
 
 class DesktopHomePage extends StatefulWidget {
   const DesktopHomePage({Key? key}) : super(key: key);
+
+  static final RxBool rightPaneSettingsOpen = false.obs;
+  static final Rx<SettingsTabKey> rightPaneSettingsTab =
+      SettingsTabKey.general.obs;
+
+  static void openInlineSettings([SettingsTabKey? tab]) {
+    if (tab != null) {
+      rightPaneSettingsTab.value = tab;
+    }
+    rightPaneSettingsOpen.value = true;
+    if (tab != null) {
+      DesktopSettingPage.jumpToTabIfMounted(tab);
+    }
+  }
+
+  static void closeInlineSettings() {
+    rightPaneSettingsOpen.value = false;
+  }
+
+  static void toggleInlineSettings() {
+    if (rightPaneSettingsOpen.value) {
+      rightPaneSettingsOpen.value = false;
+    } else {
+      openInlineSettings();
+    }
+  }
 
   @override
   State<DesktopHomePage> createState() => _DesktopHomePageState();
@@ -160,7 +185,14 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   }
 
   void _focusPeerSearch() {
-    peerSearchFocusNode.requestFocus();
+    if (DesktopHomePage.rightPaneSettingsOpen.value) {
+      DesktopHomePage.closeInlineSettings();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        peerSearchFocusNode.requestFocus();
+      });
+    } else {
+      peerSearchFocusNode.requestFocus();
+    }
   }
 
   void _onIdFocusChanged() {
@@ -192,10 +224,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           alignment: Alignment.center,
           child: loadPowered(context),
         ),
-      Align(
-        alignment: Alignment.center,
-        child: loadLogo(),
-      ),
+      if (isIncomingOnly)
+        Align(
+          alignment: Alignment.center,
+          child: loadLogo(),
+        ),
       if (!bind.isDisableAccount() && !isIncomingOnly)
         buildAccountCard(context, palette),
       if (!isOutgoingOnly)
@@ -203,24 +236,15 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       else
         buildOutgoingOnlyTip(context, palette),
       if (!isIncomingOnly) buildControlRemotePanel(context, palette),
-      FutureBuilder<Widget>(
-        future: Future.value(
-            Obx(() => buildHelpCards(stateGlobal.updateUrl.value))),
-        builder: (_, data) {
-          if (data.hasData) {
-            if (isIncomingOnly) {
-              if (isInHomePage()) {
-                Future.delayed(const Duration(milliseconds: 300), () {
-                  _updateWindowSize();
-                });
-              }
-            }
-            return data.data!;
-          } else {
-            return const Offstage();
-          }
-        },
-      ),
+      Obx(() {
+        final helpWidget = buildHelpCards(stateGlobal.updateUrl.value);
+        if (isIncomingOnly && isInHomePage()) {
+          Future.delayed(const Duration(milliseconds: 300), () {
+            if (mounted) _updateWindowSize();
+          });
+        }
+        return helpWidget;
+      }),
     ];
 
     if (isIncomingOnly) {
@@ -299,21 +323,31 @@ class _DesktopHomePageState extends State<DesktopHomePage>
             ),
             if (!bind.isDisableSettings()) ...[
               const SizedBox(width: 2),
-              Tooltip(
-                message: translate('Settings'),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(6),
-                  onTap: DesktopTabPage.onAddSetting,
-                  child: Padding(
-                    padding: const EdgeInsets.all(6),
-                    child: Icon(
-                      Icons.settings_outlined,
-                      size: 17,
-                      color: palette.textSecondary,
+              Obx(() {
+                final active = DesktopHomePage.rightPaneSettingsOpen.value;
+                return Tooltip(
+                  message: active ? translate('Close') : translate('Settings'),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: DesktopHomePage.toggleInlineSettings,
+                    child: Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: active
+                            ? palette.primarySoft
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Icon(
+                        active ? Icons.settings : Icons.settings_outlined,
+                        size: 17,
+                        color:
+                            active ? palette.primary : palette.textSecondary,
+                      ),
                     ),
                   ),
-                ),
-              ),
+                );
+              }),
             ],
           ],
         ),
@@ -564,17 +598,37 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   buildRightPane(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final bgImage = getDiyBackgroundImage();
+    final rightChild = Obx(() {
+      final showSettings = DesktopHomePage.rightPaneSettingsOpen.value;
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Offstage(
+            offstage: showSettings,
+            child: const ConnectionPage(),
+          ),
+          if (showSettings)
+            DesktopSettingPage(
+              key: const ValueKey('embedded-settings'),
+              initialTabkey: DesktopHomePage.rightPaneSettingsTab.value,
+              embedded: true,
+              onClose: DesktopHomePage.closeInlineSettings,
+            ),
+        ],
+      );
+    });
+
     return Container(
       color: bgImage != null
           ? Colors.transparent
           : Theme.of(context).scaffoldBackgroundColor,
       child: bgImage != null
           ? buildGlassPane(
-              child: const ConnectionPage(),
+              child: rightChild,
               isDark: isDark,
               opacity: 0.7,
             )
-          : const ConnectionPage(),
+          : rightChild,
     );
   }
 
@@ -597,20 +651,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           }
         }
 
-        void copyIdAndPasswd() {
-          final idText = model.serverId.text.trim();
-          final pwdText = model.serverPasswd.text.trim();
-          if (idText.isEmpty) return;
-          final bundle = showOneTime && pwdText.isNotEmpty
-              ? '${translate("ID")}: $idText\n${translate("One-time Password")}: $pwdText'
-              : idText;
-          Clipboard.setData(ClipboardData(text: bundle));
-          showToast(translate("Copied"));
-        }
-
         return Container(
           margin: const EdgeInsets.fromLTRB(14, 10, 14, 0),
-          padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
           decoration: BoxDecoration(
             color: palette.cardBg,
             borderRadius: BorderRadius.circular(10),
@@ -630,154 +673,148 @@ class _DesktopHomePageState extends State<DesktopHomePage>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-              Row(
-                children: [
-                  Icon(
-                    Icons.computer_rounded,
-                    size: 14,
-                    color: palette.primary,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      translate("Your Desktop"),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: palette.textSecondary,
-                      ),
-                    ),
-                  ),
-                  if (showOneTime) ...[
-                    Tooltip(
-                      message: translate('Copy ID and Password'),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(6),
-                        onTap: copyIdAndPasswd,
-                        child: Padding(
-                          padding: const EdgeInsets.all(4),
-                          child: Icon(
-                            Icons.copy_all_rounded,
-                            size: 15,
-                            color: palette.textSecondary,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 2),
-                  ],
-                  Tooltip(
-                    message: translate("desk_tip"),
-                    child: Icon(
-                      Icons.info_outline_rounded,
+                Row(
+                  children: [
+                    Icon(
+                      Icons.computer_rounded,
                       size: 14,
-                      color: palette.textMuted,
+                      color: palette.primary,
                     ),
-                  ),
-                  if (isIncomingOnly && !bind.isDisableSettings()) ...[
-                    const SizedBox(width: 4),
-                    Tooltip(
-                      message: translate('Settings'),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(6),
-                        onTap: DesktopTabPage.onAddSetting,
-                        child: Padding(
-                          padding: const EdgeInsets.all(4),
-                          child: Icon(
-                            Icons.settings_outlined,
-                            size: 16,
-                            color: palette.textSecondary,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              const SizedBox(height: 6),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Expanded(
-                    child: GestureDetector(
-                      onDoubleTap: copyId,
-                      child: TextFormField(
-                        controller: model.serverId,
-                        readOnly: true,
-                        decoration: const InputDecoration(
-                          border: InputBorder.none,
-                          contentPadding: EdgeInsets.zero,
-                          isDense: true,
-                          filled: false,
-                          fillColor: Colors.transparent,
-                        ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        translate("Your Desktop"),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.6,
-                          color: palette.textPrimary,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ).workaroundFreezeLinuxMint(),
-                    ),
-                  ),
-                  Tooltip(
-                    message: translate('Copy'),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(6),
-                      onTap: copyId,
-                      child: Padding(
-                        padding: const EdgeInsets.all(5),
-                        child: Icon(
-                          Icons.copy_rounded,
-                          size: 16,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
                           color: palette.textSecondary,
                         ),
                       ),
                     ),
-                  ),
-                ],
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Divider(
-                  height: 1,
-                  thickness: 1,
-                  color: palette.divider,
-                ),
-              ),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        AutoSizeText(
-                          translate("One-time Password"),
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: palette.textSecondary,
+                    Tooltip(
+                      message: translate("desk_tip"),
+                      child: Icon(
+                        Icons.info_outline_rounded,
+                        size: 14,
+                        color: palette.textMuted,
+                      ),
+                    ),
+                    if (isIncomingOnly && !bind.isDisableSettings()) ...[
+                      const SizedBox(width: 4),
+                      Tooltip(
+                        message: translate('Settings'),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(6),
+                          onTap: DesktopTabPage.onAddSetting,
+                          child: Padding(
+                            padding: const EdgeInsets.all(4),
+                            child: Icon(
+                              Icons.settings_outlined,
+                              size: 16,
+                              color: palette.textSecondary,
+                            ),
                           ),
-                          maxLines: 1,
                         ),
-                        const SizedBox(height: 2),
-                        GestureDetector(
-                          onDoubleTap: copyPasswd,
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  height: 36,
+                  padding: const EdgeInsets.only(left: 10, right: 4),
+                  decoration: BoxDecoration(
+                    color: palette.inputBg,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: GestureDetector(
+                          onDoubleTap: copyId,
                           child: TextFormField(
-                            controller: model.serverPasswd,
+                            controller: model.serverId,
                             readOnly: true,
                             decoration: const InputDecoration(
                               border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
                               contentPadding: EdgeInsets.zero,
                               isDense: true,
                               filled: false,
                               fillColor: Colors.transparent,
                             ),
                             style: TextStyle(
-                              fontSize: 14.5,
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.5,
+                              color: palette.textPrimary,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures()
+                              ],
+                            ),
+                          ).workaroundFreezeLinuxMint(),
+                        ),
+                      ),
+                      Tooltip(
+                        message: translate('Copy'),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(6),
+                          onTap: copyId,
+                          child: Padding(
+                            padding: const EdgeInsets.all(6),
+                            child: Icon(
+                              Icons.copy_rounded,
+                              size: 15.5,
+                              color: palette.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                AutoSizeText(
+                  translate("One-time Password"),
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                    color: palette.textSecondary,
+                  ),
+                  maxLines: 1,
+                ),
+                const SizedBox(height: 5),
+                Container(
+                  height: 36,
+                  padding: const EdgeInsets.only(left: 10, right: 4),
+                  decoration: BoxDecoration(
+                    color: palette.inputBg,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: GestureDetector(
+                          onDoubleTap: copyPasswd,
+                          child: TextFormField(
+                            controller: model.serverPasswd,
+                            readOnly: true,
+                            decoration: const InputDecoration(
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              contentPadding: EdgeInsets.zero,
+                              isDense: true,
+                              filled: false,
+                              fillColor: Colors.transparent,
+                            ),
+                            style: TextStyle(
+                              fontSize: 15,
                               fontWeight: FontWeight.w600,
                               color: palette.textPrimary,
                               fontFeatures: const [
@@ -786,50 +823,46 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                             ),
                           ).workaroundFreezeLinuxMint(),
                         ),
-                      ],
-                    ),
-                  ),
-                  if (showOneTime)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 4),
-                      child: AnimatedRotationWidget(
-                        onPressed: () => bind.mainUpdateTemporaryPassword(),
-                        child: Tooltip(
-                          message: translate('Refresh Password'),
-                          child: Padding(
-                            padding: const EdgeInsets.all(4),
-                            child: RotatedBox(
-                              quarterTurns: 2,
-                              child: Icon(
-                                Icons.refresh_rounded,
-                                color: palette.textSecondary,
-                                size: 17,
+                      ),
+                      if (showOneTime)
+                        AnimatedRotationWidget(
+                          onPressed: () => bind.mainUpdateTemporaryPassword(),
+                          child: Tooltip(
+                            message: translate('Refresh Password'),
+                            child: Padding(
+                              padding: const EdgeInsets.all(5),
+                              child: RotatedBox(
+                                quarterTurns: 2,
+                                child: Icon(
+                                  Icons.refresh_rounded,
+                                  color: palette.textSecondary,
+                                  size: 16,
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    ),
-                  if (!bind.isDisableSettings())
-                    Tooltip(
-                      message: translate('Change Password'),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(6),
-                        onTap: () => DesktopSettingPage.switch2page(
-                            SettingsTabKey.safety),
-                        child: Padding(
-                          padding: const EdgeInsets.all(4),
-                          child: Icon(
-                            Icons.edit_outlined,
-                            color: palette.textSecondary,
-                            size: 17,
+                      if (!bind.isDisableSettings())
+                        Tooltip(
+                          message: translate('Change Password'),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(6),
+                            onTap: () => DesktopSettingPage.switch2page(
+                                SettingsTabKey.safety),
+                            child: Padding(
+                              padding: const EdgeInsets.all(5),
+                              child: Icon(
+                                Icons.edit_outlined,
+                                color: palette.textSecondary,
+                                size: 15.5,
+                              ),
+                            ),
                           ),
                         ),
-                      ),
-                    ),
-                ],
-              ),
-            ],
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
         );
@@ -1043,89 +1076,122 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       }
     }
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final primary =
+        isDark ? const Color(0xFF4C9AFF) : const Color(0xFF2B7DE9);
+    final cardBg = isDark
+        ? const Color(0xFF242C3A)
+        : const Color(0xFFF0F5FD);
+    final cardBorder = isDark
+        ? const Color(0xFF334155)
+        : primary.withOpacity(0.22);
+    final titleColor =
+        isDark ? const Color(0xFFF3F4F6) : const Color(0xFF111827);
+    final bodyColor =
+        isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569);
+
     return Stack(
       children: [
         Container(
           margin: EdgeInsets.fromLTRB(
-              0, marginTop, 0, bind.isIncomingOnly() ? marginTop : 0),
-          child: Container(
-              decoration: BoxDecoration(
-                color: Colors.black.withOpacity(0.35),
-              ),
-              padding: EdgeInsets.all(20),
-              child: Column(
-                  mainAxisAlignment: MainAxisAlignment.start,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: (title.isNotEmpty
-                          ? <Widget>[
-                              Center(
-                                  child: Text(
-                                translate(title),
-                                style: TextStyle(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 15),
-                              ).marginOnly(bottom: 6)),
-                            ]
-                          : <Widget>[]) +
-                      <Widget>[
-                        if (content.isNotEmpty)
-                          Text(
-                            translate(content),
-                            style: TextStyle(
-                                height: 1.5,
-                                color: Colors.white,
-                                fontWeight: FontWeight.normal,
-                                fontSize: 13),
-                          ).marginOnly(bottom: 20)
-                      ] +
-                      (btnText.isNotEmpty
-                          ? <Widget>[
-                              Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    FixedWidthButton(
-                                      width: 150,
-                                      padding: 8,
-                                      isOutline: true,
-                                      text: translate(btnText),
-                                      textColor: Colors.white,
-                                      borderColor: Colors.white,
-                                      textSize: 20,
-                                      radius: 10,
-                                      onTap: onPressed,
-                                    )
-                                  ])
-                            ]
-                          : <Widget>[]) +
-                      (help != null
-                          ? <Widget>[
-                              Center(
-                                  child: InkWell(
-                                      onTap: () async =>
-                                          await launchUrl(Uri.parse(link!)),
-                                      child: Text(
-                                        translate(help),
-                                        style: TextStyle(
-                                            decoration:
-                                                TextDecoration.underline,
-                                            color: Colors.white,
-                                            fontSize: 12),
-                                      )).marginOnly(top: 6)),
-                            ]
-                          : <Widget>[]))),
+              14, marginTop == 20.0 ? 4 : marginTop, 14, 12),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: cardBorder, width: 1),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (title.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(
+                    translate(title),
+                    style: TextStyle(
+                      color: titleColor,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
+              if (content.isNotEmpty)
+                Padding(
+                  padding: EdgeInsets.only(bottom: btnText.isNotEmpty ? 10 : 0),
+                  child: Text(
+                    translate(content),
+                    style: TextStyle(
+                      height: 1.45,
+                      color: bodyColor,
+                      fontWeight: FontWeight.normal,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              if (btnText.isNotEmpty)
+                SizedBox(
+                  width: double.infinity,
+                  height: 32,
+                  child: OutlinedButton(
+                    onPressed: onPressed,
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: isDark
+                          ? primary.withOpacity(0.16)
+                          : Colors.white,
+                      foregroundColor: primary,
+                      side: BorderSide(color: primary.withOpacity(0.45)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                    child: Text(
+                      translate(btnText),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: primary,
+                      ),
+                    ),
+                  ),
+                ),
+              if (help != null)
+                Center(
+                  child: InkWell(
+                    onTap: () async => await launchUrl(Uri.parse(link!)),
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        translate(help),
+                        style: TextStyle(
+                          decoration: TextDecoration.underline,
+                          color: primary,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
-        if (closeButton != null && closeButton == true)
+        if (closeButton == true)
           Positioned(
-            top: 18,
-            right: 0,
-            child: IconButton(
-              icon: Icon(
-                Icons.close,
-                color: Colors.white,
-                size: 20,
+            top: 8,
+            right: 16,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: closeCard,
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(
+                  Icons.close_rounded,
+                  color: bodyColor,
+                  size: 16,
+                ),
               ),
-              onPressed: closeCard,
             ),
           ),
       ],
@@ -1135,7 +1201,12 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   @override
   void initState() {
     super.initState();
-    _allPeersLoader.init(setState);
+    _allPeersLoader.init((cb) {
+      cb();
+      if (mounted && _idFocusNode.hasFocus) {
+        setState(() {});
+      }
+    });
     _idFocusNode.addListener(_onIdFocusChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final lastRemoteId = await bind.mainGetLastRemoteId();
@@ -1490,79 +1561,82 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                 FocusNode fieldFocusNode,
                 VoidCallback onFieldSubmitted,
               ) {
-                return TextField(
-                  controller: fieldController,
-                  focusNode: fieldFocusNode,
-                  inputFormatters: [IDTextInputFormatter()],
-                  textInputAction: TextInputAction.go,
-                  onChanged: (v) {
-                    _idController.id = v;
-                  },
-                  onSubmitted: (_) => onConnect(),
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w500,
-                    color: palette.textPrimary,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                  decoration: InputDecoration(
-                    hintText: translate('Enter Remote ID'),
-                    hintStyle: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.normal,
-                      color: palette.textMuted,
+                return SizedBox(
+                  height: 36,
+                  child: TextField(
+                    controller: fieldController,
+                    focusNode: fieldFocusNode,
+                    inputFormatters: [IDTextInputFormatter()],
+                    textInputAction: TextInputAction.go,
+                    onChanged: (v) {
+                      _idController.id = v;
+                    },
+                    onSubmitted: (_) => onConnect(),
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w500,
+                      color: palette.textPrimary,
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
-                    filled: true,
-                    fillColor: palette.inputBg,
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 10),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      borderSide: BorderSide(color: palette.border, width: 1),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      borderSide: BorderSide(color: palette.border, width: 1),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                      borderSide:
-                          BorderSide(color: palette.primary, width: 1.5),
-                    ),
-                    suffixIconConstraints:
-                        const BoxConstraints(minWidth: 32, minHeight: 32),
-                    suffixIcon: ValueListenableBuilder<TextEditingValue>(
-                      valueListenable: fieldController,
-                      builder: (_, value, __) {
-                        if (value.text.isEmpty) {
-                          return const SizedBox.shrink();
-                        }
-                        return Material(
-                          type: MaterialType.transparency,
-                          child: Tooltip(
-                            message: translate('Clear'),
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(12),
-                              onTap: () {
-                                fieldController.clear();
-                                _idController.clear();
-                              },
-                              child: Padding(
-                                padding: const EdgeInsets.all(6),
-                                child: Icon(
-                                  Icons.close_rounded,
-                                  size: 15,
-                                  color: palette.textMuted,
+                    decoration: InputDecoration(
+                      hintText: translate('Enter Remote ID'),
+                      hintStyle: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.normal,
+                        color: palette.textMuted,
+                      ),
+                      filled: true,
+                      fillColor: palette.inputBg,
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 8),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: BorderSide(color: palette.border, width: 1),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: BorderSide(color: palette.border, width: 1),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide:
+                            BorderSide(color: palette.primary, width: 1.5),
+                      ),
+                      suffixIconConstraints:
+                          const BoxConstraints(minWidth: 32, minHeight: 32),
+                      suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: fieldController,
+                        builder: (_, value, __) {
+                          if (value.text.isEmpty) {
+                            return const SizedBox.shrink();
+                          }
+                          return Material(
+                            type: MaterialType.transparency,
+                            child: Tooltip(
+                              message: translate('Clear'),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(12),
+                                onTap: () {
+                                  fieldController.clear();
+                                  _idController.clear();
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.all(6),
+                                  child: Icon(
+                                    Icons.close_rounded,
+                                    size: 15,
+                                    color: palette.textMuted,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        );
-                      },
+                          );
+                        },
+                      ),
                     ),
-                  ),
-                ).workaroundFreezeLinuxMint();
+                  ).workaroundFreezeLinuxMint(),
+                );
               },
               optionsViewBuilder: (
                 BuildContext context,
