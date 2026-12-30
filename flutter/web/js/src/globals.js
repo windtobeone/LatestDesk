@@ -4,7 +4,7 @@ import { CursorData } from "./message";
 import { loadVp9 } from "./codec";
 import { probeWebCodecsCapabilities } from "./webcodecs";
 import { checkIfRetry, version } from "./gen_js_from_hbb";
-import { initZstd, translate } from "./common";
+import { getSupportedLangsJson, initZstd, translate } from "./common";
 import {
   getAppName,
   getEffectiveOption,
@@ -758,6 +758,20 @@ function _getByName(name, arg) {
     case 'translate':
       arg = JSON.parse(arg);
       return translate(arg.locale, arg.text);
+    case 'langs':
+      return getSupportedLangsJson();
+    case 'build_date':
+      return typeof __BUILD_DATE__ !== 'undefined' ? __BUILD_DATE__ : '';
+    case 'resolve_avatar_url': {
+      const raw = (arg || '').trim();
+      if (!raw) return '';
+      if (/^(https?:|data:|blob:)/i.test(raw)) return raw;
+      const base = (resolveApiServer() || window.location.origin || '').replace(/\/+$/, '');
+      if (!base) return raw;
+      return raw.startsWith('/') ? `${base}${raw}` : `${base}/${raw}`;
+    }
+    case 'platform':
+      return navigator.platform || 'Web';
     case 'test_if_valid_server':
       break;
     case 'version':

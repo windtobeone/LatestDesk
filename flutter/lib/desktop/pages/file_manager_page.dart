@@ -894,26 +894,28 @@ class _FileManagerViewState extends State<FileManagerView> {
     if (requireThisPc && !_isWindowsThisPc) return const [];
     final home = controller.homePath.trim();
     if (home.isEmpty) return const [];
-    return [
-      Entry()
-        ..entryType = 1
-        ..name = 'Documents'
-        ..displayLabel = translate('Documents')
-        ..path = PathUtil.join(home, 'Documents', true)
-        ..isQuickAccess = true,
-      Entry()
-        ..entryType = 1
-        ..name = 'Desktop'
-        ..displayLabel = translate('Desktop')
-        ..path = PathUtil.join(home, 'Desktop', true)
-        ..isQuickAccess = true,
-      Entry()
-        ..entryType = 1
-        ..name = 'Downloads'
-        ..displayLabel = translate('Downloads')
-        ..path = PathUtil.join(home, 'Downloads', true)
-        ..isQuickAccess = true,
+    const specs = [
+      ('Documents', 'Documents'),
+      ('Desktop', 'Desktop'),
+      ('Pictures', 'Pictures'),
+      ('Videos', 'Videos'),
+      ('Music', 'Music'),
+      ('Downloads', 'Downloads'),
     ];
+    final entries = <Entry>[];
+    for (final (folderName, labelKey) in specs) {
+      final entryPath = PathUtil.join(home, folderName, true);
+      if (isLocal && !isWeb && !Directory(entryPath).existsSync()) {
+        continue;
+      }
+      entries.add(Entry()
+        ..entryType = 1
+        ..name = folderName
+        ..displayLabel = translate(labelKey)
+        ..path = entryPath
+        ..isQuickAccess = true);
+    }
+    return entries;
   }
 
   List<Entry> _visibleEntries() {
@@ -1024,10 +1026,7 @@ class _FileManagerViewState extends State<FileManagerView> {
       ),
     );
 
-    final deviceTitle = Obx(() {
-      final name = _deviceName();
-      return Flexible(
-        child: Tooltip(
+    Widget buildDeviceTitleText(String name) => Tooltip(
           message: name,
           waitDuration: const Duration(milliseconds: 400),
           child: Text(
@@ -1041,9 +1040,13 @@ class _FileManagerViewState extends State<FileManagerView> {
               letterSpacing: -0.2,
             ),
           ),
-        ),
-      );
-    });
+        );
+
+    final deviceTitle = Flexible(
+      child: isLocal
+          ? buildDeviceTitleText(_deviceName())
+          : Obx(() => buildDeviceTitleText(_deviceName())),
+    );
 
     final sendBtn = _buildSendActionButton(context);
 
@@ -1693,12 +1696,21 @@ class _FileManagerViewState extends State<FileManagerView> {
     }
     if (entry.isQuickAccess) {
       switch (entry.name) {
-        case 'Desktop':
-          return const Icon(Icons.desktop_windows_rounded,
-              size: 17, color: Color(0xFF0EA5E9));
         case 'Documents':
           return const Icon(Icons.description_rounded,
               size: 17, color: Color(0xFF6366F1));
+        case 'Desktop':
+          return const Icon(Icons.desktop_windows_rounded,
+              size: 17, color: Color(0xFF0EA5E9));
+        case 'Pictures':
+          return const Icon(Icons.image_rounded,
+              size: 17, color: Color(0xFF0284C7));
+        case 'Videos':
+          return const Icon(Icons.movie_rounded,
+              size: 17, color: Color(0xFF7C3AED));
+        case 'Music':
+          return const Icon(Icons.music_note_rounded,
+              size: 17, color: Color(0xFFEC4899));
         case 'Downloads':
           return const Icon(Icons.download_for_offline_rounded,
               size: 17, color: Color(0xFF10B981));

@@ -250,10 +250,10 @@ class ColorThemeExtension extends ThemeExtension<ColorThemeExtension> {
 class MyTheme {
   MyTheme._();
 
-  static const Color grayBg = Color(0xFFEFEFF2);
-  static const Color accent = Color(0xFF0071FF);
-  static const Color accent50 = Color(0x770071FF);
-  static const Color accent80 = Color(0xAA0071FF);
+  static const Color grayBg = Color(0xFFF5F7FA);
+  static const Color accent = Color(0xFF2B7DE9);
+  static const Color accent50 = Color(0x772B7DE9);
+  static const Color accent80 = Color(0xAA2B7DE9);
   static const Color canvasColor = Color(0xFF212121);
   static const Color border = Color(0xFFCCCCCC);
   static const Color idColor = Color(0xFF00B6F0);
@@ -1669,20 +1669,60 @@ Future<bool> matchPeer(
   return false;
 }
 
+/// Normalize platform strings from local/remote/address-book APIs (e.g.
+/// `"windows / Windows 10 Pro - 10..."` -> `kPeerPlatformWindows`).
+String normalizePeerPlatform(String platform) {
+  final raw = platform.trim();
+  if (raw.isEmpty) return '';
+  final lower = raw.toLowerCase();
+  if (lower.startsWith('mac') ||
+      lower.contains('macos') ||
+      lower.contains('darwin') ||
+      lower.contains('osx')) {
+    return kPeerPlatformMacOS;
+  }
+  if (lower.startsWith('linux') ||
+      lower.contains('ubuntu') ||
+      lower.contains('debian') ||
+      lower.contains('centos') ||
+      lower.contains('fedora') ||
+      lower.contains('arch')) {
+    return kPeerPlatformLinux;
+  }
+  if (lower.startsWith('android')) {
+    return kPeerPlatformAndroid;
+  }
+  if (lower.startsWith('win')) {
+    return kPeerPlatformWindows;
+  }
+  return raw;
+}
+
 /// Get the image for the current [platform].
-Widget getPlatformImage(String platform, {double size = 50}) {
-  if (platform.isEmpty) {
-    return Container(width: size, height: size);
+Widget getPlatformImage(String platform, {double size = 50, Color? color}) {
+  final normalized = normalizePeerPlatform(platform);
+  if (normalized.isEmpty) {
+    return Icon(
+      Icons.computer_rounded,
+      size: size,
+      color: color ?? Colors.white,
+    );
   }
-  if (platform == kPeerPlatformMacOS) {
-    platform = 'mac';
-  } else if (platform != kPeerPlatformLinux &&
-      platform != kPeerPlatformAndroid) {
-    platform = 'win';
+  String assetName;
+  if (normalized == kPeerPlatformMacOS) {
+    assetName = 'mac';
+  } else if (normalized != kPeerPlatformLinux &&
+      normalized != kPeerPlatformAndroid) {
+    assetName = 'win';
   } else {
-    platform = platform.toLowerCase();
+    assetName = normalized.toLowerCase();
   }
-  return SvgPicture.asset('assets/$platform.svg', height: size, width: size);
+  return SvgPicture.asset(
+    'assets/$assetName.svg',
+    height: size,
+    width: size,
+    colorFilter: color != null ? ColorFilter.mode(color, BlendMode.srcIn) : null,
+  );
 }
 
 class LastWindowPosition {

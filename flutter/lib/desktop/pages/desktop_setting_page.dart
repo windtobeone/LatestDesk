@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+import 'package:http/http.dart' as http;
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
@@ -27,18 +29,16 @@ import 'package:url_launcher/url_launcher_string.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/login.dart';
 
-const double _kTabWidth = 200;
-const double _kTabHeight = 42;
-const double _kCardFixedWidth = 540;
-const double _kCardLeftMargin = 15;
-const double _kContentHMargin = 15;
+const double _kCardFixedWidth = 580;
+const double _kCardLeftMargin = 20;
+const double _kContentHMargin = 16;
 const double _kContentHSubMargin = _kContentHMargin + 33;
 const double _kCheckBoxLeftMargin = 10;
 const double _kRadioLeftMargin = 10;
-const double _kListViewBottomMargin = 15;
-const double _kTitleFontSize = 20;
-const double _kContentFontSize = 15;
-const Color _accentColor = MyTheme.accent;
+const double _kListViewBottomMargin = 20;
+const double _kTitleFontSize = 15;
+const double _kContentFontSize = 14;
+const Color _accentColor = Color(0xFF2B7DE9);
 const String _kSettingPageControllerTag = 'settingPageController';
 const String _kSettingPageTabKeyTag = 'settingPageTabKey';
 
@@ -63,6 +63,9 @@ enum SettingsTabKey {
 
 class DesktopSettingPage extends StatefulWidget {
   final SettingsTabKey initialTabkey;
+  final bool isEmbedded;
+  final VoidCallback? onClose;
+
   static final List<SettingsTabKey> tabKeys = [
     SettingsTabKey.general,
     if (!isWeb &&
@@ -83,11 +86,38 @@ class DesktopSettingPage extends StatefulWidget {
     SettingsTabKey.about,
   ];
 
-  DesktopSettingPage({Key? key, required this.initialTabkey}) : super(key: key);
+  DesktopSettingPage({
+    Key? key,
+    required this.initialTabkey,
+    this.isEmbedded = false,
+    this.onClose,
+  }) : super(key: key);
 
   @override
   State<DesktopSettingPage> createState() =>
       _DesktopSettingPageState(initialTabkey);
+
+  static bool jumpToTabIfMounted(SettingsTabKey page) {
+    try {
+      final index = tabKeys.indexOf(page);
+      if (index == -1) return false;
+      if (Get.isRegistered<PageController>(tag: _kSettingPageControllerTag) &&
+          Get.isRegistered<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag)) {
+        final controller =
+            Get.find<PageController>(tag: _kSettingPageControllerTag);
+        final selected =
+            Get.find<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag);
+        selected.value = page;
+        if (controller.hasClients) {
+          controller.jumpToPage(index);
+        }
+        return true;
+      }
+    } catch (e) {
+      debugPrintStack(label: '$e');
+    }
+    return false;
+  }
 
   static void switch2page(SettingsTabKey page) {
     try {
@@ -95,15 +125,11 @@ class DesktopSettingPage extends StatefulWidget {
       if (index == -1) {
         return;
       }
-      if (Get.isRegistered<PageController>(tag: _kSettingPageControllerTag)) {
-        DesktopTabPage.onAddSetting(initialPage: page);
-        PageController controller =
-            Get.find<PageController>(tag: _kSettingPageControllerTag);
-        Rx<SettingsTabKey> selected =
-            Get.find<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag);
-        selected.value = page;
-        controller.jumpToPage(index);
-      } else {
+      if (jumpToTabIfMounted(page)) {
+        if (!isWeb) DesktopTabPage.onAddSetting(initialPage: page);
+        return;
+      }
+      if (!isWeb) {
         DesktopTabPage.onAddSetting(initialPage: page);
       }
     } catch (e) {
@@ -170,8 +196,12 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   @override
   void dispose() {
     super.dispose();
-    Get.delete<PageController>(tag: _kSettingPageControllerTag);
-    Get.delete<RxInt>(tag: _kSettingPageTabKeyTag);
+    if (Get.isRegistered<PageController>(tag: _kSettingPageControllerTag)) {
+      Get.delete<PageController>(tag: _kSettingPageControllerTag);
+    }
+    if (Get.isRegistered<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag)) {
+      Get.delete<Rx<SettingsTabKey>>(tag: _kSettingPageTabKeyTag);
+    }
     WidgetsBinding.instance.removeObserver(this);
     _videoConnTimer?.cancel();
   }
@@ -250,8 +280,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     return children;
   }
 
-  Widget _buildBlock({required List<Widget> children}) {
-    // check both mouseMoveTime and videoConnCount
+  Widget _buildBlock({required Widget child}) {
     return Obx(() {
       final videoConnBlock =
           _canBeBlocked.value && stateGlobal.videoConnCount > 0;
@@ -261,7 +290,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           mask: false,
           use: canBeBlocked,
           child: preventMouseKeyBuilder(
-            child: Row(children: children),
+            child: child,
             block: videoConnBlock,
           ),
         ),
@@ -273,124 +302,174 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     });
   }
 
-  @override
-  Widget build(BuildContext context) {
-    super.build(context);
-    return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.background,
-      body: _buildBlock(
-        children: <Widget>[
-          SizedBox(
-            width: _kTabWidth,
-            child: Column(
-              children: [
-                _header(context),
-                Flexible(child: _listView(tabs: _settingTabs())),
-              ],
+  Widget _buildTopTabHeader(BuildContext context, List<_TabInfo> tabs) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final titleColor =
+        isDark ? const Color(0xFFF3F4F6) : const Color(0xFF111827);
+    final mutedColor =
+        isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+    final dividerColor =
+        isDark ? const Color(0xFF2A3140) : const Color(0xFFE5EAF2);
+    final primary =
+        isDark ? const Color(0xFF4C9AFF) : const Color(0xFF2B7DE9);
+    final hoverBg =
+        isDark ? Colors.white.withOpacity(0.06) : Colors.black.withOpacity(0.045);
+
+    return Container(
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF161A22) : Colors.white,
+        border: Border(bottom: BorderSide(color: dividerColor, width: 1)),
+      ),
+      padding: const EdgeInsets.fromLTRB(20, 14, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              if (!widget.isEmbedded && isWeb && Navigator.canPop(context))
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => Navigator.pop(context),
+                    child: Padding(
+                      padding: const EdgeInsets.all(6),
+                      child: Icon(Icons.arrow_back_rounded,
+                          size: 19, color: titleColor),
+                    ),
+                  ),
+                ),
+              Text(
+                translate('Settings'),
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                  color: titleColor,
+                ),
+              ),
+              const Spacer(),
+              if (widget.isEmbedded && widget.onClose != null)
+                Tooltip(
+                  message: translate('Close'),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: widget.onClose,
+                    child: Padding(
+                      padding: const EdgeInsets.all(6),
+                      child: Icon(Icons.close_rounded,
+                          size: 18, color: mutedColor),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: tabs.map((tab) {
+                final hover = false.obs;
+                return Obx(() {
+                  final selected = tab.key == selectedTab.value;
+                  final isHovered = hover.value;
+                  final fg = selected
+                      ? titleColor
+                      : (isHovered ? titleColor : mutedColor);
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onHover: (v) => hover.value = v,
+                      onTap: () {
+                        final index = DesktopSettingPage.tabKeys.indexOf(tab.key);
+                        if (index != -1 && controller.hasClients) {
+                          controller.jumpToPage(index);
+                        }
+                        selectedTab.value = tab.key;
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
+                        decoration: BoxDecoration(
+                          color: (!selected && isHovered)
+                              ? hoverBg
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              translate(tab.label),
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: selected
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                                color: fg,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            SizedBox(
+                              width: 22,
+                              height: 2.5,
+                              child: selected
+                                  ? DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        color: primary,
+                                        borderRadius: BorderRadius.circular(2),
+                                      ),
+                                    )
+                                  : null,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                });
+              }).toList(),
             ),
           ),
-          const VerticalDivider(width: 1),
-          Expanded(
-            child: Container(
-              color: Theme.of(context).scaffoldBackgroundColor,
-              child: PageView(
-                controller: controller,
-                physics: NeverScrollableScrollPhysics(),
-                children: _children(),
-              ),
-            ),
-          )
         ],
       ),
     );
   }
 
-  Widget _header(BuildContext context) {
-    final settingsText = Text(
-      translate('Settings'),
-      textAlign: TextAlign.left,
-      style: const TextStyle(
-        color: _accentColor,
-        fontSize: _kTitleFontSize,
-        fontWeight: FontWeight.w400,
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final pageBg = isDark ? const Color(0xFF161A22) : const Color(0xFFF7F9FC);
+    final tabs = _settingTabs();
+
+    final body = _buildBlock(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildTopTabHeader(context, tabs),
+          Expanded(
+            child: Container(
+              color: pageBg,
+              child: PageView(
+                controller: controller,
+                physics: const NeverScrollableScrollPhysics(),
+                children: _children(),
+              ),
+            ),
+          ),
+        ],
       ),
     );
-    return Row(
-      children: [
-        if (isWeb)
-          IconButton(
-            onPressed: () {
-              if (Navigator.canPop(context)) {
-                Navigator.pop(context);
-              }
-            },
-            icon: Icon(Icons.arrow_back),
-          ).marginOnly(left: 5),
-        if (isWeb)
-          SizedBox(
-            height: 62,
-            child: Align(
-              alignment: Alignment.center,
-              child: settingsText,
-            ),
-          ).marginOnly(left: 20),
-        if (!isWeb)
-          SizedBox(
-            height: 62,
-            child: settingsText,
-          ).marginOnly(left: 20, top: 10),
-        const Spacer(),
-      ],
-    );
-  }
 
-  Widget _listView({required List<_TabInfo> tabs}) {
-    final scrollController = ScrollController();
-    return ListView(
-      controller: scrollController,
-      children: tabs.map((tab) => _listItem(tab: tab)).toList(),
-    );
-  }
+    if (widget.isEmbedded) {
+      return Material(color: pageBg, child: body);
+    }
 
-  Widget _listItem({required _TabInfo tab}) {
-    return Obx(() {
-      bool selected = tab.key == selectedTab.value;
-      return SizedBox(
-        width: _kTabWidth,
-        height: _kTabHeight,
-        child: InkWell(
-          onTap: () {
-            if (selectedTab.value != tab.key) {
-              int index = DesktopSettingPage.tabKeys.indexOf(tab.key);
-              if (index == -1) {
-                return;
-              }
-              controller.jumpToPage(index);
-            }
-            selectedTab.value = tab.key;
-          },
-          child: Row(children: [
-            Container(
-              width: 4,
-              height: _kTabHeight * 0.7,
-              color: selected ? _accentColor : null,
-            ),
-            Icon(
-              selected ? tab.selected : tab.unselected,
-              color: selected ? _accentColor : null,
-              size: 20,
-            ).marginOnly(left: 13, right: 10),
-            Text(
-              translate(tab.label),
-              style: TextStyle(
-                  color: selected ? _accentColor : null,
-                  fontWeight: FontWeight.w400,
-                  fontSize: _kContentFontSize),
-            ),
-          ]),
-        ),
-      );
-    });
+    return Scaffold(
+      backgroundColor: pageBg,
+      body: body,
+    );
   }
 }
 
@@ -787,12 +866,38 @@ class _GeneralState extends State<_General> {
 
   Widget language() {
     return futureBuilder(future: () async {
-      String langs = await bind.mainGetLangs();
+      String langs = '';
+      try {
+        langs = await bind.mainGetLangs();
+      } catch (e) {
+        debugPrint('mainGetLangs failed: $e');
+      }
       return {'langs': langs};
     }(), hasData: (res) {
       Map<String, String> data = res as Map<String, String>;
-      List<dynamic> langsList = jsonDecode(data['langs']!);
-      Map<String, String> langsMap = {for (var v in langsList) v[0]: v[1]};
+      Map<String, String> langsMap = {};
+      try {
+        final raw = data['langs']?.trim() ?? '';
+        if (raw.isNotEmpty) {
+          final langsList = jsonDecode(raw);
+          if (langsList is List) {
+            for (final v in langsList) {
+              if (v is List && v.length >= 2) {
+                langsMap[v[0].toString()] = v[1].toString();
+              }
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('Failed to parse langs: $e');
+      }
+      if (langsMap.isEmpty) {
+        langsMap = const {
+          'en': 'English',
+          'zh-cn': '简体中文',
+          'zh-tw': '繁體中文',
+        };
+      }
       List<String> keys = langsMap.keys.toList();
       List<String> values = langsMap.values.toList();
       keys.insert(0, defaultOptionLang);
@@ -2380,75 +2485,157 @@ class _AboutState extends State<_About> {
       final version = data['version'].toString();
       final buildDate = data['buildDate'].toString();
       final fingerprint = data['fingerprint'].toString();
+      final appName = bind.mainGetAppNameSync().trim();
+      final isCustomBrand =
+          bind.isCustomClient() || (isWeb && appName.isNotEmpty && appName != 'RustDesk');
+      final brandDisplay = appName.isNotEmpty ? appName : 'RustDesk';
       const linkStyle = TextStyle(decoration: TextDecoration.underline);
       final scrollController = ScrollController();
       return SingleChildScrollView(
         controller: scrollController,
-        child: _Card(title: translate('About RustDesk'), children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(
-                height: 8.0,
-              ),
-              SelectionArea(
-                  child: Text('${translate('Version')}: $version')
-                      .marginSymmetric(vertical: 4.0)),
-              SelectionArea(
-                  child: Text('${translate('Build Date')}: $buildDate')
-                      .marginSymmetric(vertical: 4.0)),
-              if (!isWeb)
+        child: _Card(
+          title: isCustomBrand
+              ? '${translate('About')} $brandDisplay'
+              : translate('About RustDesk'),
+          children: [
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (isWeb) ...[
+                  const SizedBox(height: 6.0),
+                  const _WebBrandLogo(height: 44),
+                  const SizedBox(height: 10.0),
+                ] else
+                  const SizedBox(height: 8.0),
                 SelectionArea(
-                    child: Text('${translate('Fingerprint')}: $fingerprint')
+                    child: Text('${translate('Version')}: $version')
                         .marginSymmetric(vertical: 4.0)),
-              InkWell(
-                  onTap: () {
-                    launchUrlString('https://rustdesk.com/privacy.html');
-                  },
-                  child: Text(
-                    translate('Privacy Statement'),
-                    style: linkStyle,
-                  ).marginSymmetric(vertical: 4.0)),
-              InkWell(
-                  onTap: () {
-                    launchUrlString('https://rustdesk.com');
-                  },
-                  child: Text(
-                    translate('Website'),
-                    style: linkStyle,
-                  ).marginSymmetric(vertical: 4.0)),
-              Container(
-                decoration: const BoxDecoration(color: Color(0xFF2c8cff)),
-                padding:
-                    const EdgeInsets.symmetric(vertical: 24, horizontal: 8),
-                child: SelectionArea(
-                    child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Copyright © ${DateTime.now().toString().substring(0, 4)} Purslane Ltd.\n$license',
-                            style: const TextStyle(color: Colors.white),
-                          ),
-                          Text(
-                            translate('Slogan_tip'),
-                            style: TextStyle(
-                                fontWeight: FontWeight.w800,
-                                color: Colors.white),
-                          )
-                        ],
+                if (buildDate.isNotEmpty)
+                  SelectionArea(
+                      child: Text('${translate('Build Date')}: $buildDate')
+                          .marginSymmetric(vertical: 4.0)),
+                if (!isWeb)
+                  SelectionArea(
+                      child: Text('${translate('Fingerprint')}: $fingerprint')
+                          .marginSymmetric(vertical: 4.0)),
+                if (!isCustomBrand) ...[
+                  InkWell(
+                      onTap: () {
+                        launchUrlString('https://rustdesk.com/privacy.html');
+                      },
+                      child: Text(
+                        translate('Privacy Statement'),
+                        style: linkStyle,
+                      ).marginSymmetric(vertical: 4.0)),
+                  InkWell(
+                      onTap: () {
+                        launchUrlString('https://rustdesk.com');
+                      },
+                      child: Text(
+                        translate('Website'),
+                        style: linkStyle,
+                      ).marginSymmetric(vertical: 4.0)),
+                ],
+                const SizedBox(height: 8.0),
+                Container(
+                  decoration: BoxDecoration(
+                    color: _accentColor,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  padding:
+                      const EdgeInsets.symmetric(vertical: 18, horizontal: 14),
+                  child: SelectionArea(
+                      child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              isCustomBrand
+                                  ? 'Copyright © ${DateTime.now().year} $brandDisplay'
+                                  : 'Copyright © ${DateTime.now().year} Purslane Ltd.\n$license',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            if (!isCustomBrand)
+                              Text(
+                                translate('Slogan_tip'),
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    color: Colors.white),
+                              )
+                          ],
+                        ),
                       ),
-                    ),
-                  ],
-                )),
-              ).marginSymmetric(vertical: 4.0)
-            ],
-          ).marginOnly(left: _kContentHMargin)
-        ]),
+                    ],
+                  )),
+                ).marginSymmetric(vertical: 4.0)
+              ],
+            ).marginOnly(left: _kContentHMargin)
+          ],
+        ),
       );
     });
+  }
+}
+
+class _WebBrandLogo extends StatefulWidget {
+  final double height;
+  const _WebBrandLogo({this.height = 44});
+
+  @override
+  State<_WebBrandLogo> createState() => _WebBrandLogoState();
+}
+
+class _WebBrandLogoState extends State<_WebBrandLogo> {
+  static Uint8List? _cachedBytes;
+  static bool _cachedIsSvg = false;
+  static bool _fetched = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!_fetched && isWeb) {
+      _load();
+    }
+  }
+
+  Future<void> _load() async {
+    _fetched = true;
+    try {
+      final resp = await http.get(Uri.parse('/api/public/brand/logo'));
+      if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
+        final ct = (resp.headers['content-type'] ?? '').toLowerCase();
+        final isSvg = ct.contains('svg') ||
+            String.fromCharCodes(resp.bodyBytes.take(64))
+                .trimLeft()
+                .startsWith('<');
+        _cachedBytes = resp.bodyBytes;
+        _cachedIsSvg = isSvg;
+        if (mounted) setState(() {});
+      }
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bytes = _cachedBytes;
+    if (bytes == null || bytes.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    if (_cachedIsSvg) {
+      return SvgPicture.memory(bytes, height: widget.height, fit: BoxFit.contain);
+    }
+    return Image.memory(
+      bytes,
+      height: widget.height,
+      fit: BoxFit.contain,
+      errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+    );
   }
 }
 
@@ -2461,36 +2648,61 @@ Widget _Card(
     {required String title,
     required List<Widget> children,
     List<Widget>? title_suffix}) {
-  return Row(
-    children: [
-      Flexible(
-        child: SizedBox(
-          width: _kCardFixedWidth,
-          child: Card(
+  return Builder(builder: (context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF222834) : Colors.white;
+    final borderColor =
+        isDark ? const Color(0xFF2F3747) : const Color(0xFFE5EAF2);
+    final titleColor =
+        isDark ? const Color(0xFFF3F4F6) : const Color(0xFF111827);
+    return Row(
+      children: [
+        Flexible(
+          child: Container(
+            width: _kCardFixedWidth,
+            margin: const EdgeInsets.only(left: _kCardLeftMargin, top: 14),
+            decoration: BoxDecoration(
+              color: cardBg,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: borderColor, width: 1),
+              boxShadow: isDark
+                  ? null
+                  : [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(0.025),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+            ),
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
                     Expanded(
-                        child: Text(
-                      translate(title),
-                      textAlign: TextAlign.start,
-                      style: const TextStyle(
-                        fontSize: _kTitleFontSize,
+                      child: Text(
+                        translate(title),
+                        textAlign: TextAlign.start,
+                        style: TextStyle(
+                          fontSize: _kTitleFontSize,
+                          fontWeight: FontWeight.w600,
+                          color: titleColor,
+                        ),
                       ),
-                    )),
+                    ),
                     ...?title_suffix
                   ],
-                ).marginOnly(left: _kContentHMargin, top: 10, bottom: 10),
+                ).marginOnly(left: _kContentHMargin, top: 14, bottom: 10),
                 ...children
                     .map((e) => e.marginOnly(top: 4, right: _kContentHMargin)),
               ],
-            ).marginOnly(bottom: 10),
-          ).marginOnly(left: _kCardLeftMargin, top: 15),
+            ).marginOnly(bottom: 14),
+          ),
         ),
-      ),
-    ],
-  );
+      ],
+    );
+  });
 }
 
 // ignore: non_constant_identifier_names

@@ -25,6 +25,8 @@ import 'package:pull_down_button/pull_down_button.dart';
 import '../../common.dart';
 import '../../models/platform_model.dart';
 
+final FocusNode peerSearchFocusNode = FocusNode();
+
 class PeerTabPage extends StatefulWidget {
   const PeerTabPage({Key? key}) : super(key: key);
   @override
@@ -109,26 +111,78 @@ class _PeerTabPageState extends State<PeerTabPage>
       textBaseline: TextBaseline.ideographic,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Obx(() => SizedBox(
-              height: 32,
+        Obx(() {
+          final isPortrait = stateGlobal.isPortrait.isTrue;
+          if (isPortrait) {
+            return SizedBox(
+              height: 36,
               child: Container(
-                padding: stateGlobal.isPortrait.isTrue
-                    ? EdgeInsets.symmetric(horizontal: 2)
-                    : null,
+                padding: const EdgeInsets.symmetric(horizontal: 2),
                 child: selectionWrap(Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     Expanded(
                         child: visibleContextMenuListener(
                             _createSwitchBar(context))),
-                    if (stateGlobal.isPortrait.isTrue)
-                      ..._portraitRightActions(context)
-                    else
-                      ..._landscapeRightActions(context)
+                    ..._portraitRightActions(context),
                   ],
                 )),
               ),
-            ).paddingOnly(right: stateGlobal.isPortrait.isTrue ? 0 : 12)),
+            );
+          }
+
+          return LayoutBuilder(
+            builder: (context, constraints) {
+              final compactTwoRow = constraints.maxWidth < 740;
+              if (model.multiSelectionMode) {
+                return SizedBox(
+                  height: 36,
+                  child: createMultiSelectionBar(model),
+                ).paddingOnly(right: 12);
+              }
+              if (compactTwoRow) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      height: 36,
+                      child: visibleContextMenuListener(
+                          _createSwitchBar(context)),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      height: 34,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          const Expanded(
+                            child: PeerSearchBar(expand: true),
+                          ),
+                          const SizedBox(width: 8),
+                          ..._landscapeUtilityActions(context),
+                        ],
+                      ),
+                    ),
+                  ],
+                ).paddingOnly(right: 12);
+              }
+              return SizedBox(
+                height: 36,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                        child: visibleContextMenuListener(
+                            _createSwitchBar(context))),
+                    const SizedBox(width: 10),
+                    ..._landscapeRightActions(context),
+                  ],
+                ),
+              ).paddingOnly(right: 12);
+            },
+          );
+        }),
         _createPeersView(),
       ],
     );
@@ -136,42 +190,52 @@ class _PeerTabPageState extends State<PeerTabPage>
 
   Widget _createSwitchBar(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final showLabel = isDesktop || isWebDesktop;
+    final primary =
+        isDark ? const Color(0xFF4C9AFF) : const Color(0xFF2B7DE9);
+    final selectedBg = primary.withOpacity(isDark ? 0.18 : 0.10);
+    final selectedBorder = primary.withOpacity(isDark ? 0.35 : 0.22);
+    final hoverBg =
+        isDark ? Colors.white.withOpacity(0.06) : Colors.black.withOpacity(0.045);
+    final unselectedColor =
+        isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
     var counter = -1;
     return ReorderableListView(
         buildDefaultDragHandles: false,
         onReorder: model.reorder,
         scrollDirection: Axis.horizontal,
-        physics: NeverScrollableScrollPhysics(),
+        physics: const BouncingScrollPhysics(),
         children: model.visibleEnabledOrderedIndexs.map((t) {
           final selected = model.currentTab == t;
-          final color = selected
-              ? MyTheme.tabbar(context).selectedTextColor
-              : MyTheme.tabbar(context).unSelectedTextColor
-            ?..withOpacity(0.5);
           final hover = false.obs;
-          final deco = BoxDecoration(
-              color: Theme.of(context).colorScheme.background,
-              borderRadius: BorderRadius.circular(6));
-          final decoBorder = BoxDecoration(
-              border: Border(
-            bottom: BorderSide(width: 2, color: color!),
-          ));
           counter += 1;
           return ReorderableDragStartListener(
               key: ValueKey(t),
               index: counter,
-              child: Obx(() => Tooltip(
-                    preferBelow: false,
-                    message: model.tabTooltip(t),
-                    onTriggered: isMobile ? mobileShowTabVisibilityMenu : null,
+              child: Obx(() {
+                final isHovered = hover.value;
+                final fg = selected ? primary : unselectedColor;
+                final deco = selected
+                    ? BoxDecoration(
+                        color: selectedBg,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: selectedBorder, width: 1),
+                      )
+                    : (isHovered
+                        ? BoxDecoration(
+                            color: hoverBg,
+                            borderRadius: BorderRadius.circular(8),
+                          )
+                        : null);
+                return Tooltip(
+                  preferBelow: false,
+                  message: model.tabTooltip(t),
+                  onTriggered: isMobile ? mobileShowTabVisibilityMenu : null,
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 6),
                     child: InkWell(
-                      child: Container(
-                        decoration: (hover.value
-                            ? (selected ? decoBorder : deco)
-                            : (selected ? decoBorder : null)),
-                        child: Icon(model.tabIcon(t), color: color)
-                            .paddingSymmetric(horizontal: 4),
-                      ).paddingSymmetric(horizontal: 4),
+                      borderRadius: BorderRadius.circular(8),
                       onTap: isOptionFixed(kOptionPeerTabIndex)
                           ? null
                           : () async {
@@ -180,8 +244,39 @@ class _PeerTabPageState extends State<PeerTabPage>
                                   k: kOptionPeerTabIndex, v: t.toString());
                             },
                       onHover: (value) => hover.value = value,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 120),
+                        curve: Curves.easeOut,
+                        height: 32,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: showLabel ? 10 : 8,
+                        ),
+                        decoration: deco,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Icon(model.tabIcon(t), size: 15.5, color: fg),
+                            if (showLabel) ...[
+                              const SizedBox(width: 6),
+                              Text(
+                                model.tabTooltip(t),
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: selected
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
+                                  color: fg,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
                     ),
-                  )));
+                  ),
+                );
+              }));
         }).toList());
   }
 
@@ -549,10 +644,9 @@ class _PeerTabPageState extends State<PeerTabPage>
         });
   }
 
-  List<Widget> _landscapeRightActions(BuildContext context) {
+  List<Widget> _landscapeUtilityActions(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
     return [
-      const PeerSearchBar().marginOnly(right: 13),
       _createRefresh(
           index: PeerTabIndex.ab, loading: gFFI.abModel.currentAbLoading),
       _createRefresh(
@@ -570,6 +664,13 @@ class _PeerTabPageState extends State<PeerTabPage>
         offstage: model.currentTab != PeerTabIndex.ab.index,
         child: _toggleTags(),
       ),
+    ];
+  }
+
+  List<Widget> _landscapeRightActions(BuildContext context) {
+    return [
+      const PeerSearchBar().marginOnly(right: 10),
+      ..._landscapeUtilityActions(context),
     ];
   }
 
@@ -657,112 +758,150 @@ class _PeerTabPageState extends State<PeerTabPage>
 }
 
 class PeerSearchBar extends StatefulWidget {
-  const PeerSearchBar({Key? key}) : super(key: key);
+  final bool expand;
+  const PeerSearchBar({Key? key, this.expand = false}) : super(key: key);
 
   @override
   State<StatefulWidget> createState() => _PeerSearchBarState();
 }
 
 class _PeerSearchBarState extends State<PeerSearchBar> {
-  var drawer = false;
+  final RxBool _focused = false.obs;
+  var _mobileExpanded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    peerSearchFocusNode.addListener(_onFocusChange);
+  }
+
+  void _onFocusChange() {
+    _focused.value = peerSearchFocusNode.hasFocus;
+    if (peerSearchFocusNode.hasFocus) {
+      peerSearchTextController.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: peerSearchTextController.value.text.length,
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    peerSearchFocusNode.removeListener(_onFocusChange);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return drawer
-        ? _buildSearchBar()
-        : _hoverAction(
-            context: context,
-            toolTip: translate('Search'),
-            padding: const EdgeInsets.only(right: 2),
-            onTap: () {
-              setState(() {
-                drawer = true;
-              });
-            },
-            child: Icon(
-              Icons.search_rounded,
-              color: Theme.of(context).hintColor,
-            ));
+    final alwaysShow = isDesktop || isWebDesktop;
+    if (!alwaysShow && !_mobileExpanded) {
+      return _hoverAction(
+        context: context,
+        toolTip: translate('Search'),
+        padding: const EdgeInsets.only(right: 2),
+        onTap: () => setState(() => _mobileExpanded = true),
+        child: Icon(
+          Icons.search_rounded,
+          color: Theme.of(context).hintColor,
+        ),
+      );
+    }
+    return _buildSearchBar(alwaysShow: alwaysShow);
   }
 
-  Widget _buildSearchBar() {
-    RxBool focused = false.obs;
-    FocusNode focusNode = FocusNode();
-    focusNode.addListener(() {
-      focused.value = focusNode.hasFocus;
-      peerSearchTextController.selection = TextSelection(
-          baseOffset: 0,
-          extentOffset: peerSearchTextController.value.text.length);
-    });
-    return Obx(() => Container(
-          width: stateGlobal.isPortrait.isTrue ? 120 : 140,
-          decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.background,
-            borderRadius: BorderRadius.circular(6),
+  Widget _buildSearchBar({required bool alwaysShow}) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final primary =
+        isDark ? const Color(0xFF4C9AFF) : const Color(0xFF2B7DE9);
+    final fillColor =
+        isDark ? const Color(0xFF1E2430) : const Color(0xFFF2F5FA);
+    final idleBorder =
+        isDark ? const Color(0xFF2E3646) : const Color(0xFFE2E8F0);
+    final iconColor =
+        isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+
+    return Obx(() {
+      final hasFocus = _focused.value;
+      final hasText = peerSearchText.value.isNotEmpty;
+      final isPortrait = stateGlobal.isPortrait.isTrue;
+      final width = widget.expand
+          ? double.infinity
+          : (isPortrait ? 132.0 : 196.0);
+
+      return Container(
+        width: width,
+        height: 32,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          color: fillColor,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: hasFocus ? primary : idleBorder,
+            width: hasFocus ? 1.4 : 1.0,
           ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.search_rounded,
-                      color: Theme.of(context).hintColor,
-                    ).marginSymmetric(horizontal: 4),
-                    Expanded(
-                      child: TextField(
-                        autofocus: true,
-                        controller: peerSearchTextController,
-                        onChanged: (searchText) {
-                          peerSearchText.value = searchText;
-                        },
-                        focusNode: focusNode,
-                        textAlign: TextAlign.start,
-                        maxLines: 1,
-                        cursorColor: Theme.of(context)
-                            .textTheme
-                            .titleLarge
-                            ?.color
-                            ?.withOpacity(0.5),
-                        cursorHeight: 18,
-                        cursorWidth: 1,
-                        style: const TextStyle(fontSize: 14),
-                        decoration: InputDecoration(
-                          contentPadding:
-                              const EdgeInsets.symmetric(vertical: 6),
-                          hintText:
-                              focused.value ? null : translate("Search ID"),
-                          hintStyle: TextStyle(
-                              fontSize: 14, color: Theme.of(context).hintColor),
-                          border: InputBorder.none,
-                          isDense: true,
-                        ),
-                      ).workaroundFreezeLinuxMint(),
-                    ),
-                    // Icon(Icons.close),
-                    IconButton(
-                      alignment: Alignment.centerRight,
-                      padding: const EdgeInsets.only(right: 2),
-                      onPressed: () {
-                        setState(() {
-                          peerSearchTextController.clear();
-                          peerSearchText.value = "";
-                          drawer = false;
-                        });
-                      },
-                      icon: Tooltip(
-                          message: translate('Close'),
-                          child: Icon(
-                            Icons.close,
-                            color: Theme.of(context).hintColor,
-                          )),
-                    ),
-                  ],
+        ),
+        child: Row(
+          children: [
+            Icon(
+              Icons.search_rounded,
+              size: 16,
+              color: hasFocus ? primary : iconColor,
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: TextField(
+                autofocus: !alwaysShow,
+                controller: peerSearchTextController,
+                onChanged: (searchText) {
+                  peerSearchText.value = searchText;
+                },
+                focusNode: peerSearchFocusNode,
+                textAlign: TextAlign.start,
+                maxLines: 1,
+                cursorColor: primary,
+                cursorHeight: 16,
+                cursorWidth: 1.4,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: isDark
+                      ? const Color(0xFFF3F4F6)
+                      : const Color(0xFF111827),
                 ),
-              )
-            ],
-          ),
-        ));
+                decoration: InputDecoration(
+                  contentPadding: EdgeInsets.zero,
+                  hintText: translate('Search'),
+                  hintStyle: TextStyle(fontSize: 12.5, color: iconColor),
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  filled: false,
+                  isDense: true,
+                ),
+              ).workaroundFreezeLinuxMint(),
+            ),
+            if (hasText || !alwaysShow)
+              InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () {
+                  peerSearchTextController.clear();
+                  peerSearchText.value = '';
+                  if (!alwaysShow) {
+                    setState(() => _mobileExpanded = false);
+                  }
+                },
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 14,
+                    color: iconColor,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    });
   }
 }
 
@@ -1007,23 +1146,27 @@ Widget _hoverAction(
     RxBool? hoverableWhenfalse,
     EdgeInsetsGeometry padding = const EdgeInsets.all(4.0)}) {
   final hover = false.obs;
+  final isDark = Theme.of(context).brightness == Brightness.dark;
   final deco = BoxDecoration(
-    color: Theme.of(context).colorScheme.background,
+    color:
+        isDark ? Colors.white.withOpacity(0.08) : Colors.black.withOpacity(0.05),
     borderRadius: BorderRadius.circular(6),
   );
   return Tooltip(
     message: toolTip,
-    child: Obx(
-      () => Container(
-          margin: EdgeInsets.symmetric(horizontal: 1),
-          decoration:
-              (hover.value || hoverableWhenfalse?.value == false) ? deco : null,
+    child: Obx(() {
+      final isHovered = hover.value;
+      final forced = hoverableWhenfalse?.value == false;
+      return Container(
+          margin: const EdgeInsets.symmetric(horizontal: 1),
+          decoration: (isHovered || forced) ? deco : null,
           child: InkWell(
+              borderRadius: BorderRadius.circular(6),
               onHover: (value) => hover.value = value,
               onTap: onTap,
               onTapDown: onTapDown,
-              child: Container(padding: padding, child: child))),
-    ),
+              child: Container(padding: padding, child: child)));
+    }),
   );
 }
 
