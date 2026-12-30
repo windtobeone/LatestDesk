@@ -3710,4 +3710,64 @@ mod tests {
         // non-WebRTC handshakes.
         assert_eq!(decode_id_pk(&signed, &pk).unwrap(), (id, their_pk));
     }
+
+    #[test]
+    fn test_quic_lane_for_message_classification() {
+        use base::message_proto::*;
+        use hbb_common::quic::QuicLane;
+
+        let mut vf = Message::new();
+        vf.set_video_frame(VideoFrame::new());
+        assert_eq!(quic_lane_for_message(&vf), QuicLane::Media);
+
+        let mut af = Message::new();
+        af.set_audio_frame(AudioFrame::new());
+        assert_eq!(quic_lane_for_message(&af), QuicLane::Media);
+
+        let mut sd = Message::new();
+        let mut misc = Misc::new();
+        misc.set_switch_display(SwitchDisplay::new());
+        sd.set_misc(misc);
+        assert_eq!(quic_lane_for_message(&sd), QuicLane::Media);
+
+        let mut clip = Message::new();
+        clip.set_clipboard(Clipboard::new());
+        assert_eq!(quic_lane_for_message(&clip), QuicLane::Bulk);
+
+        let mut fa = Message::new();
+        fa.set_file_action(FileAction::new());
+        assert_eq!(quic_lane_for_message(&fa), QuicLane::Bulk);
+
+        let mut mouse = Message::new();
+        mouse.set_mouse_event(MouseEvent::new());
+        assert_eq!(quic_lane_for_message(&mouse), QuicLane::Control);
+
+        let mut td = Message::new();
+        td.set_test_delay(TestDelay::new());
+        assert_eq!(quic_lane_for_message(&td), QuicLane::Control);
+    }
+}
+
+/// Map a RustDesk application `Message` onto its QUIC v2 logical lane so large clipboard/file
+/// bursts never block video, and video keyframes never head-of-line block mouse/keyboard input.
+#[inline]
+pub fn quic_lane_for_message(msg: &base::message_proto::Message) -> hbb_common::quic::QuicLane {
+    use base::message_proto::{message, misc};
+    use hbb_common::quic::QuicLane;
+    match &msg.union {
+        Some(message::Union::VideoFrame(_)) | Some(message::Union::AudioFrame(_)) => {
+            QuicLane::Media
+        }
+        Some(message::Union::Misc(m))
+            if matches!(&m.union, Some(misc::Union::SwitchDisplay(_))) =>
+        {
+            QuicLane::Media
+        }
+        Some(message::Union::Clipboard(_))
+        | Some(message::Union::MultiClipboards(_))
+        | Some(message::Union::Cliprdr(_))
+        | Some(message::Union::FileAction(_))
+        | Some(message::Union::FileResponse(_)) => QuicLane::Bulk,
+        _ => QuicLane::Control,
+    }
 }

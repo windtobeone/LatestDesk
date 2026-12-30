@@ -469,7 +469,9 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
             final hover = false.obs;
             return Padding(
               padding: const EdgeInsets.only(right: 22),
-              child: Obx(() => Material(
+              child: Obx(() {
+                final isHovered = hover.value;
+                return Material(
                     type: MaterialType.transparency,
                     child: InkWell(
                       borderRadius: BorderRadius.circular(6),
@@ -497,7 +499,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
                                     : FontWeight.w500,
                                 color: selected
                                     ? activeText
-                                    : (hover.value ? activeText : inactiveText),
+                                    : (isHovered ? activeText : inactiveText),
                               ),
                             ),
                           ),
@@ -513,7 +515,8 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
                         ],
                       ),
                     ),
-                  )),
+                  );
+              }),
             );
           }).toList(),
         );

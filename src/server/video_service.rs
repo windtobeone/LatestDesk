@@ -748,6 +748,7 @@ fn run(vs: VideoService) -> ResultType<()> {
     while sp.ok() {
         #[cfg(windows)]
         check_uac_switch(c.privacy_mode_id, c._capturer_privacy_mode_id)?;
+        let prev_quality = quality;
         check_qos(
             &mut encoder,
             &mut quality,
@@ -757,6 +758,9 @@ fn run(vs: VideoService) -> ResultType<()> {
             &mut second_instant,
             &sp.name(),
         )?;
+        if quality != prev_quality {
+            static_refresh.on_external_quality_change();
+        }
         // On macOS, a refresh here would destroy a hardware encoder that has been fed a frame but
         // not yet produced its first packet, restarting the warm-up forever. Defer until it has;
         // one that never does is still switched away from by max_fail_times in handle_one_frame.
@@ -867,6 +871,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                     }
 
                     let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
+                    static_refresh.restore_crisp_boost(&mut encoder, quality);
                     static_refresh.on_frame(&frame);
                     let result = handle_one_frame(
                         display_idx,

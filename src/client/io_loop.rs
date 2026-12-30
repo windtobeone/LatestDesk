@@ -25,6 +25,98 @@ const WEBRTC_SUSPECT_GRACE: Duration = Duration::from_secs(3);
 // KCP gets no such hint, only how long since a packet arrived; its endpoint pings an idle peer
 // about every 2s, so this is several missed pings, and matches the 8s WebRTC arrives at.
 const KCP_PEER_SILENCE_LIMIT: Duration = Duration::from_secs(8);
+// Coalesce bursty mouse-move events (e.g. 125Hz-1000Hz gaming mice) into ~83Hz wire updates
+// while forwarding the first move and every button/wheel/key event immediately.
+const MOUSE_MOVE_COALESCE_INTERVAL: Duration = Duration::from_millis(12);
+const QUIC_STALL_REBIND_THRESHOLD: Duration = Duration::from_secs(3);
+
+#[derive(Default)]
+struct MouseMoveCoalescer {
+    pending: Option<Message>,
+    last_sent_at: Option<Instant>,
+}
+
+impl MouseMoveCoalescer {
+    fn classify_move(msg: &Message) -> Option<(bool, i32)> {
+        if let Some(message::Union::MouseEvent(me)) = &msg.union {
+            let evt_type = me.mask & crate::common::input::MOUSE_TYPE_MASK;
+            if evt_type == crate::common::input::MOUSE_TYPE_MOVE {
+                return Some((false, me.mask));
+            }
+            if evt_type == crate::common::input::MOUSE_TYPE_MOVE_RELATIVE {
+                return Some((true, me.mask));
+            }
+        }
+        None
+    }
+
+    fn can_merge(pending: &Message, incoming: &Message, mask: i32) -> bool {
+        match (&pending.union, &incoming.union) {
+            (
+                Some(message::Union::MouseEvent(prev)),
+                Some(message::Union::MouseEvent(next)),
+            ) => prev.mask == mask && prev.modifiers == next.modifiers,
+            _ => false,
+        }
+    }
+
+    /// Returns `(flush_first, send_now)` so callers always preserve ordering before clicks/keys.
+    fn push(&mut self, msg: Message, now: Instant) -> (Option<Message>, Option<Message>) {
+        let Some((is_relative, mask)) = Self::classify_move(&msg) else {
+            return (self.pending.take(), Some(msg));
+        };
+
+        if let Some(pending) = self.pending.as_mut() {
+            if Self::can_merge(pending, &msg, mask) {
+                if let (
+                    Some(message::Union::MouseEvent(prev)),
+                    Some(message::Union::MouseEvent(next)),
+                ) = (&mut pending.union, &msg.union)
+                {
+                    if is_relative {
+                        prev.x = prev.x.saturating_add(next.x);
+                        prev.y = prev.y.saturating_add(next.y);
+                    } else {
+                        prev.x = next.x;
+                        prev.y = next.y;
+                    }
+                    return (None, None);
+                }
+            }
+            let prev = self.pending.take();
+            self.last_sent_at = Some(now);
+            return (prev, Some(msg));
+        }
+
+        let due = self
+            .last_sent_at
+            .map_or(true, |last| now.saturating_duration_since(last) >= MOUSE_MOVE_COALESCE_INTERVAL);
+        if due {
+            self.last_sent_at = Some(now);
+            (None, Some(msg))
+        } else {
+            self.pending = Some(msg);
+            (None, None)
+        }
+    }
+
+    fn next_flush_at(&self) -> Option<Instant> {
+        self.pending.as_ref().map(|_| {
+            self.last_sent_at
+                .map_or_else(Instant::now, |last| last + MOUSE_MOVE_COALESCE_INTERVAL)
+        })
+    }
+
+    fn take_pending(&mut self, now: Instant) -> Option<Message> {
+        let msg = self.pending.take()?;
+        self.last_sent_at = Some(now);
+        Some(msg)
+    }
+
+    fn clear(&mut self) {
+        self.pending = None;
+    }
+}
 #[cfg(feature = "unix-file-copy-paste")]
 use crate::{clipboard::try_empty_clipboard_files, clipboard_file::unix_file_clip};
 use base::{
@@ -103,6 +195,7 @@ pub struct Remote<T: InvokeUiSession> {
     last_record_state: bool,
     sent_close_reason: bool,
     cursor_dedupe: CursorDedupe,
+    mouse_coalescer: MouseMoveCoalescer,
     trusted_device: crate::trusted_devices::client::Session,
 }
 
@@ -157,6 +250,7 @@ impl<T: InvokeUiSession> Remote<T> {
             last_record_state: false,
             sent_close_reason: false,
             cursor_dedupe: Default::default(),
+            mouse_coalescer: Default::default(),
             trusted_device: Default::default(),
         }
     }
@@ -291,7 +385,18 @@ impl<T: InvokeUiSession> Remote<T> {
                 let mut peer_gone = false;
 
                 loop {
+                    let mouse_flush_deadline = self.mouse_coalescer.next_flush_at();
                     tokio::select! {
+                        _ = async {
+                            match mouse_flush_deadline {
+                                Some(deadline) => time::sleep_until(deadline).await,
+                                None => std::future::pending::<()>().await,
+                            }
+                        } => {
+                            if let Some(msg) = self.mouse_coalescer.take_pending(Instant::now()) {
+                                allow_err!(peer.send(&msg).await);
+                            }
+                        }
                         res = peer.next() => {
                             if let Some(res) = res {
                                 match res {
@@ -357,6 +462,9 @@ impl<T: InvokeUiSession> Remote<T> {
                             {
                                 self.handler.msgbox("restarting-show", "Restarting remote device", "Connection in progress. Please wait.", "");
                                 break;
+                            }
+                            if last_recv_time.elapsed() >= QUIC_STALL_REBIND_THRESHOLD {
+                                let _ = peer.try_rebind_quic();
                             }
                             let rx_progress = peer.rx_progress();
                             // `None` for transports that report none, and it never changes for a
@@ -542,7 +650,10 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.initial_clipboard_pending = false;
                         }
                         let msg = crate::clipboard_file::clip_2_msg(clip);
-                        allow_err!(peer.send(&msg).await);
+                        allow_err!(
+                            peer.send_on_lane(&msg, hbb_common::quic::QuicLane::Bulk)
+                                .await
+                        );
                     }
                 }
             },
@@ -760,6 +871,7 @@ impl<T: InvokeUiSession> Remote<T> {
     async fn handle_msg_from_ui(&mut self, data: Data, peer: &mut Stream) -> bool {
         match data {
             Data::Close => {
+                self.mouse_coalescer.clear();
                 self.send_close_reason(peer, "").await;
                 if peer.is_webrtc() {
                     // Reconnect starts the next round without waiting for this one, and that
@@ -817,7 +929,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     return true;
                 }
                 if let Some(msg) = msg {
-                    allow_err!(peer.send(&msg).await);
+                    allow_err!(
+                        peer.send_on_lane(&msg, hbb_common::quic::QuicLane::Bulk)
+                            .await
+                    );
                 }
             }
             Data::Message(msg) => {
@@ -870,7 +985,25 @@ impl<T: InvokeUiSession> Remote<T> {
                     },
                     _ => {}
                 }
-                allow_err!(peer.send(&msg).await);
+                let (flush_first, send_now) = self.mouse_coalescer.push(msg, Instant::now());
+                if let Some(first_msg) = flush_first {
+                    allow_err!(
+                        peer.send_on_lane(
+                            &first_msg,
+                            crate::common::quic_lane_for_message(&first_msg),
+                        )
+                        .await
+                    );
+                }
+                if let Some(now_msg) = send_now {
+                    allow_err!(
+                        peer.send_on_lane(
+                            &now_msg,
+                            crate::common::quic_lane_for_message(&now_msg),
+                        )
+                        .await
+                    );
+                }
             }
             Data::SendFiles((id, r#type, path, to, file_num, include_hidden, is_remote)) => {
                 log::info!("send files, is remote {}", is_remote);
@@ -903,8 +1036,11 @@ impl<T: InvokeUiSession> Remote<T> {
                         od,
                     ));
                     allow_err!(
-                        peer.send(&fs::new_send(id, r#type, path, file_num, include_hidden))
-                            .await
+                        peer.send_on_lane(
+                            &fs::new_send(id, r#type, path, file_num, include_hidden),
+                            hbb_common::quic::QuicLane::Bulk,
+                        )
+                        .await
                     );
                 } else {
                     #[cfg(target_os = "android")]
@@ -975,8 +1111,11 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.read_jobs.push(job);
                             self.timer = crate::rustdesk_interval(time::interval(MILLI1));
                             allow_err!(
-                                peer.send(&fs::new_receive(id, to, file_num, files, total_size))
-                                    .await
+                                peer.send_on_lane(
+                                    &fs::new_receive(id, to, file_num, files, total_size),
+                                    hbb_common::quic::QuicLane::Bulk,
+                                )
+                                .await
                             );
                         }
                     }
@@ -1072,13 +1211,16 @@ impl<T: InvokeUiSession> Remote<T> {
                         job.is_last_job = false;
                         job.is_resume = true;
                         allow_err!(
-                            peer.send(&fs::new_send(
-                                id,
-                                fs::JobType::Generic,
-                                job.remote.clone(),
-                                job.file_num,
-                                job.show_hidden
-                            ))
+                            peer.send_on_lane(
+                                &fs::new_send(
+                                    id,
+                                    fs::JobType::Generic,
+                                    job.remote.clone(),
+                                    job.file_num,
+                                    job.show_hidden
+                                ),
+                                hbb_common::quic::QuicLane::Bulk,
+                            )
                             .await
                         );
                     }
@@ -3356,5 +3498,100 @@ mod kept_cursor_tests {
         let mut bomb = compressed(4, 4);
         bomb.colors = hbb_common::compress::compress(&vec![0u8; 1 << 20]).into();
         assert!(kept_cursor_rgba(bomb).is_err(), "more pixels than its size");
+    }
+}
+
+#[cfg(test)]
+mod mouse_coalescer_tests {
+    use super::*;
+    use crate::common::input::{
+        MOUSE_BUTTON_LEFT, MOUSE_TYPE_DOWN, MOUSE_TYPE_MOVE, MOUSE_TYPE_MOVE_RELATIVE,
+    };
+
+    fn mouse_msg(mask: i32, x: i32, y: i32) -> Message {
+        let mut msg = Message::new();
+        msg.set_mouse_event(MouseEvent {
+            mask,
+            x,
+            y,
+            ..Default::default()
+        });
+        msg
+    }
+
+    #[test]
+    fn immediate_first_move_and_coalesce_within_window() {
+        let mut coalescer = MouseMoveCoalescer::default();
+        let t0 = Instant::now();
+
+        let (flush, now) = coalescer.push(mouse_msg(MOUSE_TYPE_MOVE, 10, 20), t0);
+        assert!(flush.is_none());
+        let first = now.expect("first move must send immediately");
+        assert_eq!((first.mouse_event().x, first.mouse_event().y), (10, 20));
+        assert!(coalescer.next_flush_at().is_none());
+
+        let (flush, now) = coalescer.push(
+            mouse_msg(MOUSE_TYPE_MOVE, 30, 40),
+            t0 + Duration::from_millis(2),
+        );
+        assert!(flush.is_none() && now.is_none());
+        let (flush, now) = coalescer.push(
+            mouse_msg(MOUSE_TYPE_MOVE, 50, 60),
+            t0 + Duration::from_millis(5),
+        );
+        assert!(flush.is_none() && now.is_none());
+        assert!(coalescer.next_flush_at().is_some());
+
+        let flushed = coalescer
+            .take_pending(t0 + MOUSE_MOVE_COALESCE_INTERVAL)
+            .expect("coalesced move should flush at deadline");
+        assert_eq!((flushed.mouse_event().x, flushed.mouse_event().y), (50, 60));
+    }
+
+    #[test]
+    fn flushes_pending_move_before_click_to_preserve_order() {
+        let mut coalescer = MouseMoveCoalescer::default();
+        let t0 = Instant::now();
+
+        let _ = coalescer.push(mouse_msg(MOUSE_TYPE_MOVE, 100, 100), t0);
+        let _ = coalescer.push(
+            mouse_msg(MOUSE_TYPE_MOVE, 240, 180),
+            t0 + Duration::from_millis(3),
+        );
+
+        let click_mask = (MOUSE_BUTTON_LEFT << 3) | MOUSE_TYPE_DOWN;
+        let (flush, now) = coalescer.push(
+            mouse_msg(click_mask, 240, 180),
+            t0 + Duration::from_millis(4),
+        );
+        let pending_move = flush.expect("pending move must flush before click");
+        assert_eq!(
+            (pending_move.mouse_event().x, pending_move.mouse_event().y),
+            (240, 180)
+        );
+        let click = now.expect("click must send immediately");
+        assert_eq!(click.mouse_event().mask, click_mask);
+        assert!(coalescer.next_flush_at().is_none());
+    }
+
+    #[test]
+    fn accumulates_relative_mouse_deltas_without_loss() {
+        let mut coalescer = MouseMoveCoalescer::default();
+        let t0 = Instant::now();
+
+        let _ = coalescer.push(mouse_msg(MOUSE_TYPE_MOVE_RELATIVE, 5, -3), t0);
+        let _ = coalescer.push(
+            mouse_msg(MOUSE_TYPE_MOVE_RELATIVE, 10, -4),
+            t0 + Duration::from_millis(2),
+        );
+        let _ = coalescer.push(
+            mouse_msg(MOUSE_TYPE_MOVE_RELATIVE, -2, 7),
+            t0 + Duration::from_millis(4),
+        );
+
+        let flushed = coalescer
+            .take_pending(t0 + MOUSE_MOVE_COALESCE_INTERVAL)
+            .expect("coalesced relative move should flush");
+        assert_eq!((flushed.mouse_event().x, flushed.mouse_event().y), (8, 3));
     }
 }

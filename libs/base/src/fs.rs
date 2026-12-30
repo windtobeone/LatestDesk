@@ -1135,7 +1135,9 @@ impl TransferJob {
             ..Default::default()
         });
         msg.set_file_response(resp);
-        stream.send(&msg).await?;
+        stream
+            .send_on_lane(&msg, hbb_common::quic::QuicLane::Bulk)
+            .await?;
         log::info!(
             "id: {}, file_num: {}, digest message is sent. waiting for confirm. msg: {:?}",
             self.id,
@@ -1487,11 +1489,16 @@ pub async fn handle_read_jobs(
         match job.read().await {
             Err(err) => {
                 stream
-                    .send(&new_error(job.id(), err, job.file_num()))
+                    .send_on_lane(
+                        &new_error(job.id(), err, job.file_num()),
+                        hbb_common::quic::QuicLane::Bulk,
+                    )
                     .await?;
             }
             Ok(Some(block)) => {
-                stream.send(&new_block(block)).await?;
+                stream
+                    .send_on_lane(&new_block(block), hbb_common::quic::QuicLane::Bulk)
+                    .await?;
             }
             Ok(None) => {
                 if job.job_completed() {
@@ -1501,10 +1508,20 @@ pub async fn handle_read_jobs(
                         Some(err) => {
                             job_log = serialize_transfer_job(job, false, false, &err);
                             stream
-                                .send(&new_error(job.id(), err, job.file_num()))
+                                .send_on_lane(
+                                    &new_error(job.id(), err, job.file_num()),
+                                    hbb_common::quic::QuicLane::Bulk,
+                                )
                                 .await?
                         }
-                        None => stream.send(&new_done(job.id(), job.file_num())).await?,
+                        None => {
+                            stream
+                                .send_on_lane(
+                                    &new_done(job.id(), job.file_num()),
+                                    hbb_common::quic::QuicLane::Bulk,
+                                )
+                                .await?
+                        }
                     }
                 } else {
                     // waiting confirmation.

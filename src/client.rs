@@ -1999,7 +1999,8 @@ impl Client {
         Ok((conn, kcp, typ))
     }
 
-    /// Create a relay connection to the server.
+    /// Create a relay connection to the server (TCP primary with automatic WSS 443 fallback
+    /// for restrictive corporate firewalls that only permit port 443).
     async fn create_relay(
         peer: &str,
         uuid: String,
@@ -2010,14 +2011,47 @@ impl Client {
     ) -> ResultType<Stream> {
         crate::common::check_relay_uuid(&uuid)?;
         // The proxy's address family does not constrain the relay target.
-        let relay_server = check_port(relay_server, RELAY_PORT);
-        let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server));
-        let mut conn = connect_tcp(
-            ipv4_to_ipv6(relay_server, ipv4 || use_ws_proxy),
+        let relay_server_port = check_port(relay_server.clone(), RELAY_PORT);
+        let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server_port));
+        let tcp_res = connect_tcp(
+            ipv4_to_ipv6(relay_server_port.clone(), ipv4 || use_ws_proxy),
             CONNECT_TIMEOUT,
         )
-        .await
-        .with_context(|| "Failed to connect to relay server")?;
+        .await;
+
+        let mut conn = match tcp_res {
+            Ok(s) => s,
+            Err(tcp_err) => {
+                // Automatic WSS 443 fallback when direct TCP relay port is blocked.
+                let (host, _) =
+                    hbb_common::quic::extract_host_and_port_for_quic(&relay_server);
+                let already_ws = is_ws_endpoint(&relay_server_port);
+                if !already_ws && !host.is_empty() {
+                    let wss_target = if host.contains(':') {
+                        format!("wss://[{}]/ws/relay", host)
+                    } else {
+                        format!("wss://{}/ws/relay", host)
+                    };
+                    log::info!(
+                        "Direct TCP relay ({}) failed ({}); falling back to WSS 443 ({})",
+                        relay_server_port,
+                        tcp_err,
+                        wss_target
+                    );
+                    connect_tcp(wss_target, CONNECT_TIMEOUT)
+                        .await
+                        .with_context(|| {
+                            format!(
+                                "Failed to connect to relay server via TCP ({}) and WSS 443",
+                                tcp_err
+                            )
+                        })?
+                } else {
+                    return Err(tcp_err).with_context(|| "Failed to connect to relay server");
+                }
+            }
+        };
+
         let mut msg_out = RendezvousMessage::new();
         msg_out.set_request_relay(RequestRelay {
             licence_key: key.to_owned(),
@@ -2036,18 +2070,68 @@ impl Client {
         relay_server: String,
         key: &str,
         conn_type: ConnType,
-        _ipv4: bool,
+        ipv4: bool,
     ) -> ResultType<Stream> {
-        let addr_str = check_port(relay_server, 4433);
-        let addr: SocketAddr = addr_str.parse().unwrap_or_else(|_| "192.168.201.131:4433".parse().unwrap());
-        log::info!("🚀 [NATIVE-QUIC-CLIENT] Initiating Native QUIC Relay connection to {}", addr);
-        let mut conn = hbb_common::socket_client::connect_quic(
-            addr,
-            "192.168.201.131",
-            CONNECT_TIMEOUT,
-        )
-        .await
-        .with_context(|| "Failed to connect to QUIC relay server")?;
+        let (host, explicit_port) =
+            hbb_common::quic::extract_host_and_port_for_quic(&relay_server);
+        if host.is_empty() {
+            bail!("Empty relay server host for QUIC connection");
+        }
+        let ports = hbb_common::quic::candidate_quic_ports(
+            explicit_port,
+            std::env::var("QUIC_RELAY_PORTS").ok().as_deref(),
+        );
+
+        // Resolve host asynchronously (supports domain names, IPv4, and IPv6).
+        let mut resolved_ips: Vec<std::net::IpAddr> = Vec::new();
+        if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+            resolved_ips.push(ip);
+        } else if let Ok(addrs) = tokio::net::lookup_host((host.as_str(), ports[0])).await {
+            for a in addrs {
+                let ip = a.ip();
+                if !resolved_ips.contains(&ip) {
+                    resolved_ips.push(ip);
+                }
+            }
+            // Prefer matching IP family first while keeping fallback family available.
+            resolved_ips.sort_by_key(|ip| if ip.is_ipv4() == ipv4 { 0 } else { 1 });
+        }
+        if resolved_ips.is_empty() {
+            bail!("Failed to resolve QUIC relay host '{}'", host);
+        }
+
+        // Race candidate QUIC ports (e.g. 4433 with 443 staggered by 150ms) so both default
+        // and port-443 firewall-traversal deployments succeed seamlessly.
+        let mut quic_futs: Vec<
+            std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = ResultType<Stream>> + Send,
+                >,
+            >,
+        > = Vec::new();
+        let target_ip = resolved_ips[0];
+        for (idx, port) in ports.into_iter().enumerate() {
+            let target = SocketAddr::new(target_ip, port);
+            let sni_host = host.clone();
+            let stagger_ms = (idx as u64) * 150;
+            quic_futs.push(Box::pin(async move {
+                if stagger_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(stagger_ms)).await;
+                }
+                log::info!(
+                    "🚀 [NATIVE-QUIC-CLIENT] Connecting Native QUIC Relay {} (sni: {})",
+                    target,
+                    sni_host
+                );
+                hbb_common::socket_client::connect_quic(target, &sni_host, CONNECT_TIMEOUT).await
+            }));
+        }
+
+        let (mut conn, _) = hbb_common::futures::future::select_ok(quic_futs)
+            .await
+            .with_context(|| format!("Failed to connect to QUIC relay server '{}'", host))?;
+
+        let uuid_for_v2 = uuid.clone();
         let mut msg_out = RendezvousMessage::new();
         msg_out.set_request_relay(RequestRelay {
             licence_key: key.to_owned(),
@@ -2057,7 +2141,11 @@ impl Client {
             ..Default::default()
         });
         conn.send(&msg_out).await?;
-        log::info!("🎉 [NATIVE-QUIC-CLIENT] Native RequestRelay sent successfully over QUIC stream!");
+        conn.configure_quic_v2_relay(uuid_for_v2, key.to_owned());
+        log::info!(
+            "🎉 [NATIVE-QUIC-CLIENT] RequestRelay sent over Native QUIC ({})",
+            host
+        );
         Ok(conn)
     }
 

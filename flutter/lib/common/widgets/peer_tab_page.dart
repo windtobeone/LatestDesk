@@ -231,7 +231,9 @@ class _PeerTabPageState extends State<PeerTabPage>
             child: Center(
               child: Padding(
                 padding: const EdgeInsets.only(right: 6),
-                child: Obx(() => Tooltip(
+                child: Obx(() {
+                  final isHovered = hover.value;
+                  return Tooltip(
                       preferBelow: false,
                       message: model.tabTooltip(t),
                       child: Material(
@@ -254,7 +256,7 @@ class _PeerTabPageState extends State<PeerTabPage>
                             decoration: BoxDecoration(
                               color: selected
                                   ? activePillBg
-                                  : (hover.value
+                                  : (isHovered
                                       ? hoverPillBg
                                       : Colors.transparent),
                               borderRadius: BorderRadius.circular(8),
@@ -293,7 +295,8 @@ class _PeerTabPageState extends State<PeerTabPage>
                           ),
                         ),
                       ),
-                    )),
+                    );
+                }),
               ),
             ),
           );

@@ -267,6 +267,54 @@ impl Stream {
         Ok(Self::Quic(quic_stream))
     }
 
+    /// Return the live smoothed QUIC RTT when this stream uses Native QUIC.
+    #[inline]
+    pub fn quic_rtt(&self) -> Option<std::time::Duration> {
+        match self {
+            Self::Quic(q) => Some(q.rtt()),
+            _ => None,
+        }
+    }
+
+    /// Proactively rebind the local UDP socket on Native QUIC streams to recover from
+    /// Wi-Fi AP roams or NIC switches without tearing down the session.
+    #[inline]
+    pub fn try_rebind_quic(&mut self) -> ResultType<bool> {
+        match self {
+            Self::Quic(q) => q.try_rebind_on_network_change(),
+            _ => Ok(false),
+        }
+    }
+
+    /// Arm QUIC v2 multi-stream auxiliary lanes (`Media` + `Bulk`) on a Native QUIC relay stream.
+    /// No-op on non-QUIC transports or when the server negotiated `rustdesk-quic-v1`.
+    #[inline]
+    pub fn configure_quic_v2_relay(&mut self, uuid: String, licence_key: String) {
+        if let Self::Quic(q) = self {
+            q.configure_v2_relay(uuid, licence_key);
+        }
+    }
+
+    /// Send a protobuf message on a specific logical QUIC v2 lane (`Control`, `Media`, or `Bulk`).
+    /// Non-QUIC transports and QUIC v1 sessions transparently use the single primary stream.
+    #[inline]
+    pub async fn send_on_lane(
+        &mut self,
+        msg: &impl protobuf::Message,
+        lane: quic::QuicLane,
+    ) -> ResultType<()> {
+        match self {
+            #[cfg(feature = "webrtc")]
+            Self::WebRTC(s) => s.send(msg).await,
+            Self::WebSocket(ws) => ws.send(msg).await,
+            Self::Tcp(tcp) => tcp.send(msg).await,
+            Self::Quic(q) => {
+                let bytes = msg.write_to_bytes()?;
+                q.send_bytes_on_lane(bytes.into(), lane).await
+            }
+        }
+    }
+
     /// send message
     #[inline]
     pub async fn send(&mut self, msg: &impl protobuf::Message) -> ResultType<()> {

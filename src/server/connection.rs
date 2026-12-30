@@ -540,6 +540,136 @@ const MILLI1: Duration = Duration::from_millis(1);
 const SEND_TIMEOUT_VIDEO: u64 = 12_000;
 const SEND_TIMEOUT_OTHER: u64 = SEND_TIMEOUT_VIDEO * 10;
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
+const VIDEO_QUEUE_PRUNE_BATCH_LIMIT: usize = 64;
+const VIDEO_STALE_DROP_MIN_BACKLOG: usize = 4;
+const VIDEO_STALE_DROP_MAX_AGE: Duration = Duration::from_millis(500);
+const VIDEO_STALE_REFRESH_COOLDOWN: Duration = Duration::from_secs(5);
+const VIDEO_AWAITING_KEYFRAME_TIMEOUT: Duration = Duration::from_millis(2500);
+const QUIC_STALL_REBIND_THRESHOLD: Duration = Duration::from_secs(3);
+
+#[inline]
+fn effective_network_delay_ms(app_delay_ms: u32, quic_rtt: Option<Duration>) -> u32 {
+    let quic_ms = quic_rtt
+        .map(|d| d.as_millis().min(u32::MAX as u128) as u32)
+        .unwrap_or(0);
+    app_delay_ms.max(quic_ms)
+}
+
+#[inline]
+fn video_frame_contains_keyframe(vf: &VideoFrame) -> bool {
+    use video_frame::Union::*;
+    match &vf.union {
+        Some(Vp8s(f) | Vp9s(f) | Av1s(f) | H264s(f) | H265s(f)) => {
+            f.frames.iter().any(|e| e.key)
+        }
+        _ => false,
+    }
+}
+
+#[derive(Default)]
+struct PrunedVideoBatch {
+    to_send: Vec<(Instant, Arc<Message>)>,
+    dropped: Vec<(usize, Instant)>,
+    refresh_displays: Vec<usize>,
+}
+
+#[derive(Default)]
+struct VideoSendQueuePruner {
+    awaiting_keyframe: HashMap<usize, Instant>,
+    last_refresh_req: HashMap<usize, Instant>,
+}
+
+impl VideoSendQueuePruner {
+    fn prune(&mut self, batch: Vec<(Instant, Arc<Message>)>, now: Instant) -> PrunedVideoBatch {
+        self.awaiting_keyframe.retain(|_, since| {
+            now.saturating_duration_since(*since) < VIDEO_AWAITING_KEYFRAME_TIMEOUT
+        });
+
+        let mut out = PrunedVideoBatch::default();
+        let mut run: Vec<(Instant, Arc<Message>, usize, bool)> = Vec::new();
+
+        for (instant, msg) in batch {
+            if let Some(message::Union::VideoFrame(vf)) = &msg.union {
+                let display = vf.display as usize;
+                let is_key = video_frame_contains_keyframe(vf);
+                run.push((instant, msg, display, is_key));
+            } else {
+                self.flush_video_run(&mut run, now, &mut out);
+                if let Some(message::Union::Misc(misc)) = &msg.union {
+                    if let Some(misc::Union::SwitchDisplay(sd)) = &misc.union {
+                        self.awaiting_keyframe.remove(&(sd.display as usize));
+                    }
+                }
+                out.to_send.push((instant, msg));
+            }
+        }
+        self.flush_video_run(&mut run, now, &mut out);
+        out
+    }
+
+    fn flush_video_run(
+        &mut self,
+        run: &mut Vec<(Instant, Arc<Message>, usize, bool)>,
+        now: Instant,
+        out: &mut PrunedVideoBatch,
+    ) {
+        if run.is_empty() {
+            return;
+        }
+        let mut by_display: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (idx, (_, _, display, _)) in run.iter().enumerate() {
+            by_display.entry(*display).or_default().push(idx);
+        }
+
+        let mut drop_flags = vec![false; run.len()];
+        for (display, indices) in by_display {
+            if let Some(last_key_idx) = indices.iter().rev().copied().find(|&i| run[i].3) {
+                self.awaiting_keyframe.remove(&display);
+                for &i in &indices {
+                    if i < last_key_idx {
+                        drop_flags[i] = true;
+                    }
+                }
+                continue;
+            }
+
+            if self.awaiting_keyframe.contains_key(&display) {
+                for &i in &indices {
+                    drop_flags[i] = true;
+                }
+                continue;
+            }
+
+            if indices.len() >= VIDEO_STALE_DROP_MIN_BACKLOG {
+                let oldest_instant = run[indices[0]].0;
+                let cooldown_ok = self
+                    .last_refresh_req
+                    .get(&display)
+                    .map_or(true, |last| {
+                        now.saturating_duration_since(*last) >= VIDEO_STALE_REFRESH_COOLDOWN
+                    });
+                if now.saturating_duration_since(oldest_instant) >= VIDEO_STALE_DROP_MAX_AGE
+                    && cooldown_ok
+                {
+                    for &i in &indices {
+                        drop_flags[i] = true;
+                    }
+                    self.awaiting_keyframe.insert(display, now);
+                    self.last_refresh_req.insert(display, now);
+                    out.refresh_displays.push(display);
+                }
+            }
+        }
+
+        for (idx, (instant, msg, display, _)) in run.drain(..).enumerate() {
+            if drop_flags[idx] {
+                out.dropped.push((display, instant));
+            } else {
+                out.to_send.push((instant, msg));
+            }
+        }
+    }
+}
 
 /// Whether the DRM backend can serve a Wayland login screen here.
 ///
@@ -759,6 +889,7 @@ impl Connection<'_> {
         }
         let mut test_delay_timer =
             crate::rustdesk_interval(time::interval_at(Instant::now(), TEST_DELAY_TIMEOUT));
+        let mut video_queue_pruner = VideoSendQueuePruner::default();
         let mut last_recv_time = Instant::now();
         let started = Instant::now();
 
@@ -1005,7 +1136,14 @@ impl Connection<'_> {
                                     );
                                 }
                                 _ => {
-                                    allow_err!(conn.stream.send(&clip_2_msg(clip)).await);
+                                    allow_err!(
+                                        conn.stream
+                                            .send_on_lane(
+                                                &clip_2_msg(clip),
+                                                hbb_common::quic::QuicLane::Bulk,
+                                            )
+                                            .await
+                                    );
                                 }
                             }
                         }
@@ -1147,14 +1285,51 @@ impl Connection<'_> {
                         break;
                     }
                 }
-                Some((instant, value)) = rx_video.recv() => {
-                    if !conn.video_ack_required {
-                        if let Some(message::Union::VideoFrame(vf)) = &value.union {
-                            video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));
+                Some(first) = rx_video.recv() => {
+                    let mut batch = Vec::with_capacity(8);
+                    batch.push(first);
+                    while batch.len() < VIDEO_QUEUE_PRUNE_BATCH_LIMIT {
+                        match rx_video.try_recv() {
+                            Ok(item) => batch.push(item),
+                            Err(_) => break,
                         }
                     }
-                    if let Err(err) = conn.stream.send(&value as &Message).await {
-                        conn.on_close(&err.to_string(), false).await;
+                    let pruned = video_queue_pruner.prune(batch, Instant::now());
+                    if !pruned.dropped.is_empty() {
+                        log::debug!(
+                            "Dropped {} stale queued video frame(s) on conn {} (refresh_displays={:?})",
+                            pruned.dropped.len(),
+                            id,
+                            pruned.refresh_displays
+                        );
+                        for (display, instant) in pruned.dropped {
+                            video_service::notify_video_frame_fetched(display, id, Some(instant.into()));
+                        }
+                    }
+                    for display in pruned.refresh_displays {
+                        conn.refresh_video_display(Some(display));
+                    }
+                    let mut send_failed = false;
+                    for (instant, value) in pruned.to_send {
+                        if !conn.video_ack_required {
+                            if let Some(message::Union::VideoFrame(vf)) = &value.union {
+                                video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));
+                            }
+                        }
+                        if let Err(err) = conn
+                            .stream
+                            .send_on_lane(
+                                &value as &Message,
+                                crate::common::quic_lane_for_message(&value),
+                            )
+                            .await
+                        {
+                            conn.on_close(&err.to_string(), false).await;
+                            send_failed = true;
+                            break;
+                        }
+                    }
+                    if send_failed {
                         break;
                     }
                 },
@@ -1203,7 +1378,11 @@ impl Connection<'_> {
                         Some(message::Union::MultiClipboards(_multi_clipboards)) => {
                             #[cfg(not(target_os = "ios"))]
                             if let Some(msg_out) = crate::clipboard::get_msg_if_not_support_multi_clip(&conn.lr.version, &conn.lr.my_platform, _multi_clipboards) {
-                                if let Err(err) = conn.stream.send(&msg_out).await {
+                                if let Err(err) = conn
+                                    .stream
+                                    .send_on_lane(&msg_out, hbb_common::quic::QuicLane::Bulk)
+                                    .await
+                                {
                                     conn.on_close(&err.to_string(), false).await;
                                     break;
                                 }
@@ -1214,7 +1393,11 @@ impl Connection<'_> {
                     }
 
                     let msg: &Message = &msg;
-                    if let Err(err) = conn.stream.send(msg).await {
+                    if let Err(err) = conn
+                        .stream
+                        .send_on_lane(msg, crate::common::quic_lane_for_message(msg))
+                        .await
+                    {
                         conn.on_close(&err.to_string(), false).await;
                         break;
                     }
@@ -1288,7 +1471,15 @@ impl Connection<'_> {
                     }
                     if conn.is_authed_remote_conn() || conn.view_camera {
                         if let Some(last_test_delay) = conn.last_test_delay {
-                            video_service::VIDEO_QOS.lock().unwrap().user_delay_response_elapsed(id, last_test_delay.elapsed().as_millis());
+                            let elapsed = last_test_delay.elapsed();
+                            if elapsed >= QUIC_STALL_REBIND_THRESHOLD {
+                                let _ = conn.stream.try_rebind_quic();
+                            }
+                            let quic_ms = conn.stream.quic_rtt().map(|d| d.as_millis()).unwrap_or(0);
+                            video_service::VIDEO_QOS
+                                .lock()
+                                .unwrap()
+                                .user_delay_response_elapsed(id, elapsed.as_millis().max(quic_ms));
                         }
                     }
                 }
@@ -3287,7 +3478,10 @@ impl Connection<'_> {
             } else {
                 if let Some(tm) = self.last_test_delay {
                     self.last_test_delay = None;
-                    let new_delay = tm.elapsed().as_millis() as u32;
+                    let new_delay = effective_network_delay_ms(
+                        tm.elapsed().as_millis() as u32,
+                        self.stream.quic_rtt(),
+                    );
                     video_service::VIDEO_QOS
                         .lock()
                         .unwrap()
@@ -5922,7 +6116,8 @@ impl Connection<'_> {
 
     #[inline]
     async fn send(&mut self, msg: Message) {
-        allow_err!(self.stream.send(&msg).await);
+        let lane = crate::common::quic_lane_for_message(&msg);
+        allow_err!(self.stream.send_on_lane(&msg, lane).await);
     }
 
     pub fn alive_conns() -> Vec<i32> {
@@ -8280,5 +8475,119 @@ mod test {
         // is all three fields, and either of those is someone else's screen to lock.
         assert!(!replaced_by(&conn(3, remote, key(8, "peer")), 2, &mine));
         assert!(!replaced_by(&conn(3, remote, key(7, "other")), 2, &mine));
+    }
+
+    fn make_h264_frame(display: i32, key: bool, tag: u8) -> Arc<Message> {
+        let mut msg = Message::new();
+        let mut vf = VideoFrame::new();
+        vf.display = display;
+        let mut frames = EncodedVideoFrames::new();
+        let mut frame = EncodedVideoFrame::new();
+        frame.key = key;
+        frame.data = vec![tag].into();
+        frames.frames.push(frame);
+        vf.set_h264s(frames);
+        msg.set_video_frame(vf);
+        Arc::new(msg)
+    }
+
+    fn make_switch_display(display: i32) -> Arc<Message> {
+        let mut msg = Message::new();
+        let mut misc = Misc::new();
+        misc.set_switch_display(SwitchDisplay {
+            display,
+            ..Default::default()
+        });
+        msg.set_misc(misc);
+        Arc::new(msg)
+    }
+
+    #[test]
+    fn effective_network_delay_combines_app_delay_and_quic_rtt() {
+        assert_eq!(effective_network_delay_ms(45, None), 45);
+        assert_eq!(
+            effective_network_delay_ms(45, Some(Duration::from_millis(180))),
+            180
+        );
+        assert_eq!(
+            effective_network_delay_ms(260, Some(Duration::from_millis(90))),
+            260
+        );
+    }
+
+    #[test]
+    fn video_queue_pruner_fast_forwards_to_latest_keyframe() {
+        let mut pruner = VideoSendQueuePruner::default();
+        let now = Instant::now();
+        let batch = vec![
+            (now, make_h264_frame(0, false, 1)),
+            (now, make_h264_frame(0, false, 2)),
+            (now, make_h264_frame(0, true, 3)),
+            (now, make_h264_frame(0, false, 4)),
+        ];
+        let pruned = pruner.prune(batch, now);
+        assert_eq!(pruned.dropped.len(), 2);
+        assert!(pruned.refresh_displays.is_empty());
+        assert_eq!(pruned.to_send.len(), 2);
+        assert_eq!(pruned.to_send[0].1.video_frame().h264s().frames[0].data.as_ref(), &[3]);
+        assert_eq!(pruned.to_send[1].1.video_frame().h264s().frames[0].data.as_ref(), &[4]);
+    }
+
+    #[test]
+    fn video_queue_pruner_preserves_switch_display_barrier() {
+        let mut pruner = VideoSendQueuePruner::default();
+        let now = Instant::now();
+        let batch = vec![
+            (now, make_h264_frame(0, false, 1)),
+            (now, make_switch_display(0)),
+            (now, make_h264_frame(0, true, 2)),
+        ];
+        let pruned = pruner.prune(batch, now);
+        assert!(pruned.dropped.is_empty());
+        assert_eq!(pruned.to_send.len(), 3);
+        assert!(matches!(
+            pruned.to_send[1].1.union,
+            Some(message::Union::Misc(_))
+        ));
+    }
+
+    #[test]
+    fn video_queue_pruner_drops_stale_pframe_backlog_and_waits_for_keyframe() {
+        let mut pruner = VideoSendQueuePruner::default();
+        let t0 = Instant::now();
+        let t_stale = t0 + Duration::from_millis(600);
+        let stale_batch = vec![
+            (t0, make_h264_frame(0, false, 1)),
+            (t0 + Duration::from_millis(50), make_h264_frame(0, false, 2)),
+            (t0 + Duration::from_millis(100), make_h264_frame(0, false, 3)),
+            (t0 + Duration::from_millis(150), make_h264_frame(0, false, 4)),
+        ];
+        let pruned = pruner.prune(stale_batch, t_stale);
+        assert_eq!(pruned.dropped.len(), 4);
+        assert!(pruned.to_send.is_empty());
+        assert_eq!(pruned.refresh_displays, vec![0]);
+
+        // Subsequent P-frames before the requested keyframe are dropped to prevent corruption.
+        let follow = pruner.prune(
+            vec![(t_stale, make_h264_frame(0, false, 5))],
+            t_stale + Duration::from_millis(40),
+        );
+        assert_eq!(follow.dropped.len(), 1);
+        assert!(follow.to_send.is_empty());
+
+        // Once the fresh keyframe arrives, it passes through and resumes normal streaming.
+        let recovered = pruner.prune(
+            vec![
+                (t_stale + Duration::from_millis(80), make_h264_frame(0, true, 6)),
+                (t_stale + Duration::from_millis(110), make_h264_frame(0, false, 7)),
+            ],
+            t_stale + Duration::from_millis(120),
+        );
+        assert!(recovered.dropped.is_empty());
+        assert_eq!(recovered.to_send.len(), 2);
+        assert_eq!(
+            recovered.to_send[0].1.video_frame().h264s().frames[0].data.as_ref(),
+            &[6]
+        );
     }
 }

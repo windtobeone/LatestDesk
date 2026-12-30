@@ -352,6 +352,28 @@ impl Encrypt {
         Self(key, 0, 0, None)
     }
 
+    /// Derive an independent per-lane `Encrypt` (distinct BLAKE2b subkey(s) and zeroed
+    /// send/recv nonce counters) so parallel QUIC v2 streams never collide or desynchronize
+    /// nonces when packets arrive out-of-order across streams.
+    pub fn derive_lane(&self, lane_id: u8) -> ResultType<Self> {
+        let failed = |_| anyhow::anyhow!("QUIC lane key derivation failed");
+        let derive_one = |base: &Key| -> ResultType<Key> {
+            let mut h = generichash::State::new(Some(secretbox::KEYBYTES), Some(&base.0))
+                .map_err(failed)?;
+            h.update(b"rustdesk-quic-v2-lane").map_err(failed)?;
+            h.update(&[lane_id]).map_err(failed)?;
+            let mut subkey = [0u8; secretbox::KEYBYTES];
+            subkey.copy_from_slice(h.finalize().map_err(failed)?.as_ref());
+            Ok(Key(subkey))
+        };
+        let send_key = derive_one(&self.0)?;
+        let recv_key = match &self.3 {
+            Some(rk) => Some(derive_one(rk)?),
+            None => None,
+        };
+        Ok(Self(send_key, 0, 0, recv_key))
+    }
+
     /// Version 1: the initiator, the side that sent the sealed key, sends under one subkey and
     /// receives under the other; the responder the reverse.
     pub fn new_split(key: Key, is_initiator: bool, t: &KxTranscript) -> ResultType<Self> {
@@ -560,5 +582,43 @@ mod tests {
             picked: KX_VERSION_LATEST,
         };
         assert!(Encrypt::new_split(secretbox::gen_key(), true, &t).is_err());
+    }
+
+    #[test]
+    fn derive_lane_keys_match_across_peers_and_isolate_nonces() {
+        let key = secretbox::gen_key();
+        // v0 symmetric key
+        let a0 = Encrypt::new(key.clone());
+        let b0 = Encrypt::new(key.clone());
+        let mut a0_media = a0.derive_lane(1).unwrap();
+        let mut b0_media = b0.derive_lane(1).unwrap();
+        let mut a0_bulk = a0.derive_lane(2).unwrap();
+        let mut b0_bulk = b0.derive_lane(2).unwrap();
+
+        let ct_media = a0_media.enc(b"video-frame");
+        let ct_bulk = a0_bulk.enc(b"clipboard-data");
+        // Decrypt bulk BEFORE media — completely independent nonce sequences.
+        let mut bulk_buf = BytesMut::from(&ct_bulk[..]);
+        b0_bulk.dec(&mut bulk_buf).unwrap();
+        assert_eq!(&bulk_buf[..], b"clipboard-data");
+        let mut media_buf = BytesMut::from(&ct_media[..]);
+        b0_media.dec(&mut media_buf).unwrap();
+        assert_eq!(&media_buf[..], b"video-frame");
+        // Cross-lane decryption MUST fail.
+        let mut wrong_lane = BytesMut::from(&ct_media[..]);
+        assert!(b0_bulk.dec(&mut wrong_lane).is_err());
+
+        // v1 split key
+        let t = transcript(KX_VERSION_LATEST);
+        let init = Encrypt::new_split(key.clone(), true, &t).unwrap();
+        let resp = Encrypt::new_split(key, false, &t).unwrap();
+        let mut init_lane = init.derive_lane(1).unwrap();
+        let mut resp_lane = resp.derive_lane(1).unwrap();
+        let mut ct = BytesMut::from(&init_lane.enc(b"init->resp")[..]);
+        resp_lane.dec(&mut ct).unwrap();
+        assert_eq!(&ct[..], b"init->resp");
+        let mut ct2 = BytesMut::from(&resp_lane.enc(b"resp->init")[..]);
+        init_lane.dec(&mut ct2).unwrap();
+        assert_eq!(&ct2[..], b"resp->init");
     }
 }

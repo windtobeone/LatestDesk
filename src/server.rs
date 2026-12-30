@@ -445,10 +445,31 @@ async fn create_relay_connection_(
     let try_udp = !crate::is_udp_disabled();
 
     if try_udp {
+        let uuid_q = uuid.clone();
+        let rs_q = relay_server.clone();
+        connect_futures.push(
+            async move {
+                let key = crate::get_key(true).await;
+                let stream = crate::client::Client::create_relay_quic(
+                    "",
+                    uuid_q,
+                    rs_q,
+                    &key,
+                    ConnType::default(),
+                    ipv4,
+                )
+                .await?;
+                Ok((stream, "QUIC"))
+            }
+            .boxed(),
+        );
+
         let uuid_c = uuid.clone();
         let rs_c = relay_server.clone();
         connect_futures.push(
             async move {
+                // Give Native QUIC a 300ms head start before falling back to KCP.
+                tokio::time::sleep(Duration::from_millis(300)).await;
                 let key = crate::get_key(true).await;
                 // VM is the Host/controlled side, so pass direction = 0x01 (HostToServer)
                 let res = crate::client::Client::create_relay_kcp(
@@ -472,16 +493,38 @@ async fn create_relay_connection_(
     connect_futures.push(
         async move {
             if try_udp {
-                tokio::time::sleep(Duration::from_millis(200)).await;
+                tokio::time::sleep(Duration::from_millis(450)).await;
             }
             // The proxy's address family does not constrain the relay target.
-            let relay_server = crate::check_port(rs_c, RELAY_PORT);
-            let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server));
-            let mut stream = socket_client::connect_tcp(
-                socket_client::ipv4_to_ipv6(relay_server, ipv4 || use_ws_proxy),
+            let relay_server_port = crate::check_port(rs_c.clone(), RELAY_PORT);
+            let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server_port));
+            let tcp_res = socket_client::connect_tcp(
+                socket_client::ipv4_to_ipv6(relay_server_port.clone(), ipv4 || use_ws_proxy),
                 CONNECT_TIMEOUT,
             )
-            .await?;
+            .await;
+            let mut stream = match tcp_res {
+                Ok(s) => s,
+                Err(tcp_err) => {
+                    let (host, _) = hbb_common::quic::extract_host_and_port_for_quic(&rs_c);
+                    if !is_ws_endpoint(&relay_server_port) && !host.is_empty() {
+                        let wss_target = if host.contains(':') {
+                            format!("wss://[{}]/ws/relay", host)
+                        } else {
+                            format!("wss://{}/ws/relay", host)
+                        };
+                        log::info!(
+                            "Host TCP relay ({}) failed ({}); falling back to WSS 443 ({})",
+                            relay_server_port,
+                            tcp_err,
+                            wss_target
+                        );
+                        socket_client::connect_tcp(wss_target, CONNECT_TIMEOUT).await?
+                    } else {
+                        return Err(tcp_err);
+                    }
+                }
+            };
             let mut msg_out = RendezvousMessage::new();
             let licence_key = crate::get_key(true).await;
             msg_out.set_request_relay(RequestRelay {

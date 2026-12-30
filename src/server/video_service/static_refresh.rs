@@ -16,6 +16,30 @@ const INITIAL_REPEAT_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_REPEAT_FPS: u32 = 30;
 const MAX_REPEAT_FAILURES: usize = 3;
 const MAX_REPEAT_NO_OUTPUTS: usize = 100;
+const CRISP_BOOST_START_FRAME: usize = 1;
+const CRISP_BOOST_FRAMES: usize = 3;
+const CRISP_BOOST_COOLDOWN: Duration = Duration::from_secs(2);
+const CRISP_BOOST_MAX_SPF: Duration = Duration::from_millis(125);
+const CRISP_BOOST_MIN_GAIN: f32 = 0.05;
+
+/// Compute a temporary boosted quality ratio for sharpening static office text/UI screens.
+/// Returns `None` when network FPS is severely congested (`spf > 125ms` / `< 8 FPS`) or
+/// when quality is already near `BR_BEST`.
+fn crisp_boost_target(quality: f32, spf: Duration) -> Option<f32> {
+    if spf > CRISP_BOOST_MAX_SPF {
+        return None;
+    }
+    if quality >= BR_BEST - CRISP_BOOST_MIN_GAIN {
+        return None;
+    }
+    let gentle_floor = (quality + 0.25).min(BR_BALANCED * 1.35);
+    let boosted = (quality * 1.65).max(gentle_floor).min(BR_BEST);
+    if boosted - quality >= CRISP_BOOST_MIN_GAIN {
+        Some(boosted)
+    } else {
+        None
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HardwareBackend {
@@ -85,6 +109,10 @@ pub(super) struct StaticRefresh<'a> {
     repeat_no_outputs: usize,
     repeat_failures: usize,
     source_ready: bool,
+    crisp_boost_active: bool,
+    crisp_boost_frames_left: usize,
+    crisp_boost_done: bool,
+    last_crisp_boost_at: Option<Instant>,
     #[cfg(all(windows, feature = "vram"))]
     has_texture: bool,
 }
@@ -138,6 +166,10 @@ impl<'a> StaticRefresh<'a> {
             repeat_no_outputs: 0,
             repeat_failures: 0,
             source_ready: false,
+            crisp_boost_active: false,
+            crisp_boost_frames_left: 0,
+            crisp_boost_done: false,
+            last_crisp_boost_at: None,
             #[cfg(all(windows, feature = "vram"))]
             has_texture: false,
         }
@@ -148,11 +180,30 @@ impl<'a> StaticRefresh<'a> {
         self.repeat_output_limit = 0;
         self.repeat_no_outputs = 0;
         self.source_ready = false;
+        self.crisp_boost_done = false;
+        self.crisp_boost_frames_left = 0;
         #[cfg(all(windows, feature = "vram"))]
         {
             self.has_texture =
                 matches!(_frame, EncodeInput::Texture((texture, 0)) if !texture.is_null());
         }
+    }
+
+    /// Restore encoder quality back to the ABR base ratio if a static crisp boost is active.
+    pub(super) fn restore_crisp_boost(&mut self, encoder: &mut Encoder, base_quality: f32) {
+        if self.crisp_boost_active {
+            self.crisp_boost_active = false;
+            self.crisp_boost_frames_left = 0;
+            if encoder.support_changing_quality() {
+                let _ = encoder.set_quality(base_quality);
+            }
+        }
+    }
+
+    /// Called when external QoS updates the encoder's base quality directly.
+    pub(super) fn on_external_quality_change(&mut self) {
+        self.crisp_boost_active = false;
+        self.crisp_boost_frames_left = 0;
     }
 
     pub(super) fn on_frame_encoded(&mut self, result: &FrameEncodeResult) {
@@ -219,6 +270,13 @@ impl<'a> StaticRefresh<'a> {
                 elapsed < interval
             }
         {
+            if self.crisp_boost_active
+                && (self.repeat_output_counter >= self.repeat_output_limit
+                    || self.repeat_no_outputs >= MAX_REPEAT_NO_OUTPUTS)
+            {
+                self.crisp_boost_done = true;
+                self.restore_crisp_boost(encoder, quality);
+            }
             return Ok(());
         }
         let frame = if yuv.is_empty() {
@@ -236,6 +294,25 @@ impl<'a> StaticRefresh<'a> {
                 Ok(())
             })?;
 
+            if !self.crisp_boost_done
+                && !self.crisp_boost_active
+                && self.repeat_output_counter >= CRISP_BOOST_START_FRAME
+                && encoder.support_changing_quality()
+            {
+                let cooldown_ok = self.last_crisp_boost_at.map_or(true, |last| {
+                    now.saturating_duration_since(last) >= CRISP_BOOST_COOLDOWN
+                });
+                if cooldown_ok {
+                    if let Some(boost_ratio) = crisp_boost_target(quality, spf) {
+                        if encoder.set_quality(boost_ratio).is_ok() {
+                            self.crisp_boost_active = true;
+                            self.crisp_boost_frames_left = CRISP_BOOST_FRAMES;
+                            self.last_crisp_boost_at = Some(now);
+                        }
+                    }
+                }
+            }
+
             let result = encoder.encode_to_message(frame, ms);
             self.last_encode = if matches!(self.codec_format, CodecFormat::VP8 | CodecFormat::VP9) {
                 Instant::now()
@@ -250,12 +327,20 @@ impl<'a> StaticRefresh<'a> {
             let mut vf = match result {
                 Ok(vf) if vf.union.is_none() => {
                     self.repeat_no_outputs += 1;
+                    if self.crisp_boost_active {
+                        self.crisp_boost_done = true;
+                        self.restore_crisp_boost(encoder, quality);
+                    }
                     return Ok(());
                 }
                 Ok(vf) => vf,
                 Err(error) => {
                     self.repeat_no_outputs += 1;
                     self.repeat_failures += 1;
+                    if self.crisp_boost_active {
+                        self.crisp_boost_done = true;
+                        self.restore_crisp_boost(encoder, quality);
+                    }
                     if error.is::<scrap::VpxNoOutput>() {
                         hbb_common::throttled_log!(
                             Duration::from_secs(60),
@@ -273,6 +358,13 @@ impl<'a> StaticRefresh<'a> {
                     return Ok(());
                 }
             };
+            if self.crisp_boost_active {
+                self.crisp_boost_frames_left = self.crisp_boost_frames_left.saturating_sub(1);
+                if self.crisp_boost_frames_left == 0 {
+                    self.crisp_boost_done = true;
+                    self.restore_crisp_boost(encoder, quality);
+                }
+            }
             self.repeat_output_counter += 1;
             self.repeat_failures = 0;
             vf.display = self.display_idx as _;
@@ -813,6 +905,185 @@ mod tests {
                 assert_output_budget(&mut refresh, &sp, quality, limit);
             }
         }
+    }
+
+    struct QualityTrackingEncoder {
+        qualities: Rc<std::cell::RefCell<Vec<f32>>>,
+        encodes: Rc<Cell<usize>>,
+    }
+
+    impl EncoderApi for QualityTrackingEncoder {
+        fn new(_: EncoderCfg, _: bool) -> ResultType<Self> {
+            unreachable!()
+        }
+
+        fn encode_to_message(&mut self, _: EncodeInput, _: i64) -> ResultType<VideoFrame> {
+            self.encodes.set(self.encodes.get() + 1);
+            let mut vf = VideoFrame::new();
+            vf.set_h264s(Default::default());
+            Ok(vf)
+        }
+
+        fn yuvfmt(&self) -> EncodeYuvFormat {
+            unreachable!()
+        }
+
+        #[cfg(feature = "vram")]
+        fn input_texture(&self) -> bool {
+            false
+        }
+
+        fn set_quality(&mut self, q: f32) -> ResultType<()> {
+            self.qualities.borrow_mut().push(q);
+            Ok(())
+        }
+
+        fn bitrate(&self) -> u32 {
+            1000
+        }
+
+        fn support_changing_quality(&self) -> bool {
+            true
+        }
+
+        fn latency_free(&self) -> bool {
+            true
+        }
+
+        fn is_hardware(&self) -> bool {
+            false
+        }
+
+        fn disable(&self) {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn crisp_boost_target_scales_by_quality_and_respects_congestion() {
+        assert!(crisp_boost_target(BR_BEST, Duration::from_millis(33)).is_none());
+        assert!(crisp_boost_target(BR_BALANCED, Duration::from_millis(200)).is_none());
+        let balanced_boost = crisp_boost_target(BR_BALANCED, Duration::from_millis(33)).unwrap();
+        assert!(balanced_boost > 1.0 && balanced_boost <= BR_BEST);
+        let low_boost = crisp_boost_target(0.25, Duration::from_millis(33)).unwrap();
+        assert!((low_boost - 0.50).abs() < 0.01);
+    }
+
+    #[test]
+    fn static_crisp_boost_raises_quality_for_burst_and_restores_cleanly() {
+        let sp = GenericService::new("static-crisp-boost-test".to_owned(), false);
+        let recorder = Arc::new(Mutex::new(None));
+        let mut refresh = new_refresh(
+            VideoSource::Monitor,
+            CodecFormat::H264,
+            &sp,
+            &recorder,
+            0,
+            1,
+            1,
+        );
+        let qualities = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let encodes = Rc::new(Cell::new(0));
+        let mut encoder = Encoder {
+            codec: Box::new(QualityTrackingEncoder {
+                qualities: Rc::clone(&qualities),
+                encodes: Rc::clone(&encodes),
+            }),
+        };
+
+        refresh.on_frame(&EncodeInput::YUV(&[1]));
+        refresh.on_encoded(true);
+
+        let base_t = Instant::now();
+        // Frame 0 (initial settle): no boost yet
+        refresh.elapsed_since_encode = Duration::from_millis(120);
+        refresh
+            .try_encode(
+                &[1],
+                Duration::from_millis(33),
+                BR_BALANCED,
+                base_t,
+                0,
+                &mut encoder,
+                &mut VideoFrameController::new(0),
+            )
+            .unwrap();
+        assert!(qualities.borrow().is_empty());
+
+        // Frames 1..=3: boosts once, encodes 3 crisp frames, then restores BR_BALANCED
+        for step in 1..=3 {
+            refresh.elapsed_since_encode = Duration::from_millis(40);
+            refresh
+                .try_encode(
+                    &[1],
+                    Duration::from_millis(33),
+                    BR_BALANCED,
+                    base_t + Duration::from_millis(40 * step),
+                    0,
+                    &mut encoder,
+                    &mut VideoFrameController::new(0),
+                )
+                .unwrap();
+        }
+        assert_eq!(qualities.borrow().len(), 2);
+        assert!(qualities.borrow()[0] > BR_BALANCED);
+        assert_eq!(qualities.borrow()[1], BR_BALANCED);
+
+        // Further static frames in the same episode do not re-trigger boost
+        refresh.elapsed_since_encode = Duration::from_millis(40);
+        refresh
+            .try_encode(
+                &[1],
+                Duration::from_millis(33),
+                BR_BALANCED,
+                base_t + Duration::from_secs(5),
+                0,
+                &mut encoder,
+                &mut VideoFrameController::new(0),
+            )
+            .unwrap();
+        assert_eq!(qualities.borrow().len(), 2);
+
+        // New motion within 2s cooldown must NOT re-trigger boost immediately
+        refresh.on_frame(&EncodeInput::YUV(&[1]));
+        refresh.on_encoded(true);
+        for step in 0..=2 {
+            refresh.elapsed_since_encode = Duration::from_millis(120);
+            refresh
+                .try_encode(
+                    &[1],
+                    Duration::from_millis(33),
+                    BR_BALANCED,
+                    base_t + Duration::from_millis(500 + 40 * step),
+                    0,
+                    &mut encoder,
+                    &mut VideoFrameController::new(0),
+                )
+                .unwrap();
+        }
+        assert_eq!(qualities.borrow().len(), 2);
+
+        // Motion after cooldown expires allows a new boost, and restore_crisp_boost resets mid-burst
+        refresh.on_frame(&EncodeInput::YUV(&[1]));
+        refresh.on_encoded(true);
+        for step in 0..=1 {
+            refresh.elapsed_since_encode = Duration::from_millis(120);
+            refresh
+                .try_encode(
+                    &[1],
+                    Duration::from_millis(33),
+                    BR_BALANCED,
+                    base_t + Duration::from_secs(3) + Duration::from_millis(40 * step),
+                    0,
+                    &mut encoder,
+                    &mut VideoFrameController::new(0),
+                )
+                .unwrap();
+        }
+        assert_eq!(qualities.borrow().len(), 3);
+        refresh.restore_crisp_boost(&mut encoder, BR_BALANCED);
+        assert_eq!(qualities.borrow().len(), 4);
+        assert_eq!(qualities.borrow()[3], BR_BALANCED);
     }
 }
 
