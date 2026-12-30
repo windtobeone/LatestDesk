@@ -101,22 +101,23 @@ const kShortcutEventName = 'shortcut_triggered';
 /// will fail in the side that drifted.
 final List<Map<String, Object>> kDefaultShortcutBindings = [
   for (final entry in <List<Object>>[
-    [kShortcutActionSendCtrlAltDel,         'delete'],
-    [kShortcutActionToggleFullscreen,       'enter'],
-    [kShortcutActionSwitchDisplayNext,      'arrow_right'],
-    [kShortcutActionSwitchDisplayPrev,      'arrow_left'],
-    [kShortcutActionScreenshot,             'p'],
-    [kShortcutActionToggleShowRemoteCursor, 'm'],
+    [kShortcutActionSendCtrlAltDel,         'delete',      const ['primary', 'alt', 'shift']],
+    [kShortcutActionToggleFullscreen,       'f',           const ['primary', 'alt']],
+    [kShortcutActionToggleToolbar,          'g',           const ['primary', 'alt']],
+    [kShortcutActionSwitchDisplayNext,      'arrow_right', const ['primary', 'alt', 'shift']],
+    [kShortcutActionSwitchDisplayPrev,      'arrow_left',  const ['primary', 'alt', 'shift']],
+    [kShortcutActionScreenshot,             'p',           const ['primary', 'alt', 'shift']],
+    [kShortcutActionToggleShowRemoteCursor, 'm',           const ['primary', 'alt', 'shift']],
     // The tested iPad/Bluetooth keyboard setup did not deliver the complete
     // Cmd+Option+Shift+S chord, also in Safari. Other physical keyboards are
     // unverified; Mute can be rebound to a chord that reaches the app.
-    [kShortcutActionToggleMute,             's'],
-    [kShortcutActionToggleBlockInput,       'i'],
-    [kShortcutActionToggleChat,             'c'],
+    [kShortcutActionToggleMute,             's',           const ['primary', 'alt', 'shift']],
+    [kShortcutActionToggleBlockInput,       'i',           const ['primary', 'alt', 'shift']],
+    [kShortcutActionToggleChat,             'c',           const ['primary', 'alt', 'shift']],
   ])
     {
       'action': entry[0],
-      'mods': const ['primary', 'alt', 'shift'],
+      'mods': entry[2],
       'key': entry[1],
     },
 ];

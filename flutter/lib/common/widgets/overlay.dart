@@ -1,10 +1,11 @@
-import 'package:auto_size_text/auto_size_text.dart';
+import 'dart:async';
+import 'dart:ui' as ui;
+
 import 'package:debounce_throttle/debounce_throttle.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
-import 'package:provider/provider.dart';
 
 import '../../consts.dart';
 import '../../desktop/widgets/tabbar_widget.dart';
@@ -558,61 +559,153 @@ class IOSDraggableState extends State<IOSDraggable> {
   }
 }
 
-class QualityMonitor extends StatelessWidget {
+class QualityMonitor extends StatefulWidget {
   final QualityMonitorModel qualityMonitorModel;
-  QualityMonitor(this.qualityMonitorModel);
+  final DateTime? startedAt;
+  const QualityMonitor(this.qualityMonitorModel, {Key? key, this.startedAt})
+      : super(key: key);
 
-  Widget _row(String info, String? value, {Color? rightColor}) {
-    return Row(
-      children: [
-        Expanded(
-            flex: 8,
-            child: AutoSizeText(info,
-                style: TextStyle(color: Color.fromARGB(255, 210, 210, 210)),
-                textAlign: TextAlign.right,
-                maxLines: 1)),
-        Spacer(flex: 1),
-        Expanded(
-            flex: 8,
-            child: AutoSizeText(value ?? '',
-                style: TextStyle(color: rightColor ?? Colors.white),
-                maxLines: 1)),
-      ],
+  @override
+  State<QualityMonitor> createState() => _QualityMonitorState();
+}
+
+class _QualityMonitorState extends State<QualityMonitor> {
+  late final DateTime _startedAt = widget.startedAt ?? DateTime.now();
+  Timer? _clockTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.qualityMonitorModel.addListener(_onModelChanged);
+    _syncClockTimer();
+  }
+
+  @override
+  void didUpdateWidget(covariant QualityMonitor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.qualityMonitorModel != widget.qualityMonitorModel) {
+      oldWidget.qualityMonitorModel.removeListener(_onModelChanged);
+      widget.qualityMonitorModel.addListener(_onModelChanged);
+      _syncClockTimer();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.qualityMonitorModel.removeListener(_onModelChanged);
+    _clockTimer?.cancel();
+    super.dispose();
+  }
+
+  void _onModelChanged() {
+    _syncClockTimer();
+    if (mounted) setState(() {});
+  }
+
+  void _syncClockTimer() {
+    if (widget.qualityMonitorModel.show) {
+      _clockTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() {});
+      });
+    } else {
+      _clockTimer?.cancel();
+      _clockTimer = null;
+    }
+  }
+
+  String _formatElapsed(Duration d) {
+    final secs = d.inSeconds.clamp(0, 359999);
+    final h = (secs ~/ 3600).toString().padLeft(2, '0');
+    final m = ((secs % 3600) ~/ 60).toString().padLeft(2, '0');
+    final s = (secs % 60).toString().padLeft(2, '0');
+    return '$h:$m:$s';
+  }
+
+  Color _delayColor(int? ms) {
+    if (ms == null) return const Color(0xFFE2E8F0);
+    if (ms <= 50) return const Color(0xFF34D399);
+    if (ms <= 150) return const Color(0xFFFBBF24);
+    return const Color(0xFFF87171);
+  }
+
+  Widget _line(String text, {Color color = const Color(0xFFE2E8F0)}) {
+    return Text(
+      text,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        color: color,
+        fontSize: 11,
+        height: 1.38,
+        fontWeight: FontWeight.w500,
+        fontFeatures: const [ui.FontFeature.tabularFigures()],
+      ),
     );
   }
 
   @override
-  Widget build(BuildContext context) => ChangeNotifierProvider.value(
-      value: qualityMonitorModel,
-      child: Consumer<QualityMonitorModel>(
-          builder: (context, qualityMonitorModel, child) => qualityMonitorModel
-                  .show
-              ? Container(
-                  constraints: BoxConstraints(maxWidth: 200),
-                  padding: const EdgeInsets.all(8),
-                  color: MyTheme.canvasColor.withAlpha(150),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _row("Speed", qualityMonitorModel.data.speed ?? '-'),
-                      _row("FPS", qualityMonitorModel.data.fps ?? '-'),
-                      // let delay be 0 if fps is 0
-                      _row(
-                          "Delay",
-                          "${qualityMonitorModel.data.delay == null ? '-' : (qualityMonitorModel.data.fps ?? "").replaceAll(' ', '').replaceAll('0', '').isEmpty ? 0 : qualityMonitorModel.data.delay}ms",
-                          rightColor: Colors.green),
-                      _row("Target Bitrate",
-                          "${qualityMonitorModel.data.targetBitrate ?? '-'}kb"),
-                      _row(
-                          "Codec", qualityMonitorModel.data.codecFormat ?? '-'),
-                      _row("Chroma", qualityMonitorModel.data.chroma ?? '-'),
-                      if (qualityMonitorModel.webrtcTransport != null)
-                        _row("Transport",
-                            qualityMonitorModel.webrtcTransport!),
-                    ],
-                  ),
-                )
-              : const SizedBox.shrink()));
+  Widget build(BuildContext context) {
+    final model = widget.qualityMonitorModel;
+    if (!model.show) return const SizedBox.shrink();
+
+    final data = model.data;
+    final ffiModel = model.parent.target?.ffiModel;
+    final elapsed = _formatElapsed(DateTime.now().difference(_startedAt));
+    final streamType = ffiModel?.cachedPeerData.streamType ?? '';
+    final isDirect = ffiModel?.direct;
+    final String transportLabel;
+    if (model.webrtcTransport != null) {
+      transportLabel = model.webrtcTransport!;
+    } else if (isDirect != null) {
+      final mode = isDirect ? 'Direct' : 'Relay';
+      transportLabel = streamType.isNotEmpty ? '$streamType $mode' : mode;
+    } else {
+      transportLabel = streamType;
+    }
+
+    final rawDelay = data.delay?.trim();
+    final delayMs = rawDelay != null ? int.tryParse(rawDelay) : null;
+    final fpsText = (data.fps != null && data.fps!.trim().isNotEmpty)
+        ? '${data.fps!.trim()} fps'
+        : '- fps';
+    final speedText = (data.speed != null && data.speed!.trim().isNotEmpty)
+        ? data.speed!.trim()
+        : '-';
+    final delayText = delayMs != null ? '$delayMs ms' : '- ms';
+    final codecParts = <String>[
+      if (data.codecFormat != null && data.codecFormat!.trim().isNotEmpty)
+        data.codecFormat!.trim(),
+      if (data.targetBitrate != null && data.targetBitrate!.trim().isNotEmpty)
+        '${data.targetBitrate!.trim()} kb',
+    ];
+
+    return Container(
+      constraints: const BoxConstraints(minWidth: 108, maxWidth: 176),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+      decoration: BoxDecoration(
+        color: const Color(0xB8111827),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: Colors.white.withOpacity(0.12),
+          width: 0.75,
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _line(elapsed, color: const Color(0xFF94A3B8)),
+          if (transportLabel.isNotEmpty)
+            _line(transportLabel, color: const Color(0xFFCBD5E1)),
+          _line(fpsText),
+          _line(speedText),
+          _line(delayText, color: _delayColor(delayMs)),
+          if (codecParts.isNotEmpty)
+            _line(codecParts.join(' · '), color: const Color(0xFF94A3B8)),
+        ],
+      ),
+    );
+  }
 }
 
 class BlockableOverlayState extends OverlayKeyState {

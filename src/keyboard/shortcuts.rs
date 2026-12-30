@@ -106,19 +106,37 @@ pub struct Bindings {
 
 pub fn default_bindings() -> Vec<Binding> {
     let prefix = || vec![Modifier::Primary, Modifier::Alt, Modifier::Shift];
+    let window_prefix = || vec![Modifier::Primary, Modifier::Alt];
     // Defaults align with AnyDesk's M/S/I/C/Delete/Arrow/Digit conventions
-    // where applicable; "P" for screenshot also matches AnyDesk.
+    // where applicable; Fullscreen (Ctrl+Alt+F) and Fullscreen Toolbar toggle
+    // (Ctrl+Alt+G) match modern zero-chrome remote desktop ergonomics.
     vec![
-        Binding { action: action_id::SEND_CTRL_ALT_DEL.into(),         mods: prefix(), key: "delete".into() },
-        Binding { action: action_id::TOGGLE_FULLSCREEN.into(),         mods: prefix(), key: "enter".into() },
-        Binding { action: action_id::SWITCH_DISPLAY_NEXT.into(),       mods: prefix(), key: "arrow_right".into() },
-        Binding { action: action_id::SWITCH_DISPLAY_PREV.into(),       mods: prefix(), key: "arrow_left".into() },
-        Binding { action: action_id::SCREENSHOT.into(),                mods: prefix(), key: "p".into() },
-        Binding { action: action_id::TOGGLE_SHOW_REMOTE_CURSOR.into(), mods: prefix(), key: "m".into() },
-        Binding { action: action_id::TOGGLE_MUTE.into(),               mods: prefix(), key: "s".into() },
-        Binding { action: action_id::TOGGLE_BLOCK_INPUT.into(),        mods: prefix(), key: "i".into() },
-        Binding { action: action_id::TOGGLE_CHAT.into(),               mods: prefix(), key: "c".into() },
+        Binding { action: action_id::SEND_CTRL_ALT_DEL.into(),         mods: prefix(),        key: "delete".into() },
+        Binding { action: action_id::TOGGLE_FULLSCREEN.into(),         mods: window_prefix(), key: "f".into() },
+        Binding { action: action_id::TOGGLE_TOOLBAR.into(),            mods: window_prefix(), key: "g".into() },
+        Binding { action: action_id::SWITCH_DISPLAY_NEXT.into(),       mods: prefix(),        key: "arrow_right".into() },
+        Binding { action: action_id::SWITCH_DISPLAY_PREV.into(),       mods: prefix(),        key: "arrow_left".into() },
+        Binding { action: action_id::SCREENSHOT.into(),                mods: prefix(),        key: "p".into() },
+        Binding { action: action_id::TOGGLE_SHOW_REMOTE_CURSOR.into(), mods: prefix(),        key: "m".into() },
+        Binding { action: action_id::TOGGLE_MUTE.into(),               mods: prefix(),        key: "s".into() },
+        Binding { action: action_id::TOGGLE_BLOCK_INPUT.into(),        mods: prefix(),        key: "i".into() },
+        Binding { action: action_id::TOGGLE_CHAT.into(),               mods: prefix(),        key: "c".into() },
     ]
+}
+
+/// Built-in always-available window ergonomics shortcuts (Ctrl+Alt+F fullscreen,
+/// Ctrl+Alt+G toggle fullscreen floating toolbar) when custom keyboard shortcuts
+/// have not been explicitly enabled and pass-through mode is off.
+pub fn match_builtin_window_shortcut(key: &str, mods: &[Modifier]) -> Option<&'static str> {
+    let win_mods = [Modifier::Primary, Modifier::Alt];
+    if !mods_equal(&win_mods, mods) {
+        return None;
+    }
+    match key {
+        "f" => Some(action_id::TOGGLE_FULLSCREEN),
+        "g" => Some(action_id::TOGGLE_TOOLBAR),
+        _ => None,
+    }
 }
 
 /// Match a normalized (key, modifiers) pair against the given bindings.
@@ -319,17 +337,18 @@ pub fn current() -> Arc<Bindings> {
 /// session state the user cannot see.
 pub fn match_event(event: &rdev::Event) -> Option<String> {
     let bindings = current();
-    if !bindings.enabled || bindings.pass_through {
+    if bindings.pass_through {
         return None;
     }
-    // Note: `match_normalized` re-checks both flags below — this short-circuit
-    // is just to avoid the `event_to_key_name` + `get_modifiers_state` work
-    // in the common bypass case.
     let key_name = event_to_key_name(event)?;
     let (alt, ctrl, shift, command) =
         crate::keyboard::client::get_modifiers_state(false, false, false, false);
     let mods = normalize_modifiers(alt, ctrl, shift, command);
-    let action = match_normalized(&key_name, &mods, &bindings)?;
+    let action = if bindings.enabled {
+        match_normalized(&key_name, &mods, &bindings)?
+    } else {
+        match_builtin_window_shortcut(&key_name, &mods)?
+    };
     // AltGraph is text input, not the ordinary Alt recorded in a shortcut.
     // Keep the shared modifier snapshot unchanged for remote key encoding.
     #[cfg(target_os = "windows")]

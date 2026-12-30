@@ -68,6 +68,21 @@ class RemotePage extends StatefulWidget {
 
   FFI get ffi => (_lastState.value! as _RemotePageState)._ffi;
 
+  FFI? get ffiOrNull {
+    final state = _lastState.value;
+    if (state is _RemotePageState && state.mounted) {
+      return state._ffiInstance;
+    }
+    return null;
+  }
+
+  void setRemoteState(VoidCallback fn) {
+    final state = _lastState.value;
+    if (state is _RemotePageState && state.mounted) {
+      state.setRemoteState(fn);
+    }
+  }
+
   void releaseMacOSInputForTabTransfer() {
     if (!isMacOS) return;
     // Release before removing the source tab. Its delayed disposal must not
@@ -130,9 +145,16 @@ class _RemotePageState extends State<RemotePage>
   Function(bool)? _onEnterOrLeaveImage4Toolbar;
 
   late FFI _ffi;
+  FFI? _ffiInstance;
   Worker? _waylandKeyboardModeWorker;
   bool _waylandKeyboardModeNormalized = false;
   bool _waylandKeyboardModeNormalizing = false;
+
+  void setRemoteState(VoidCallback fn) {
+    if (mounted) {
+      setState(fn);
+    }
+  }
 
   SessionID get sessionId => _ffi.sessionId;
 
@@ -151,6 +173,7 @@ class _RemotePageState extends State<RemotePage>
   void initState() {
     super.initState();
     _ffi = FFI(widget.sessionId);
+    _ffiInstance = _ffi;
     if (isMacOS) {
       // SchedulerBinding.instance.lifecycleState is null in the first connection in a new window.
       _macOSLifecycleState = SchedulerBinding.instance.lifecycleState;
@@ -1006,10 +1029,14 @@ class _RemotePageState extends State<RemotePage>
     }
     paints.add(
       Positioned(
-        top: 10,
-        right: 10,
-        child: _buildRawTouchAndPointerRegion(
-            QualityMonitor(_ffi.qualityMonitorModel), null, null),
+        bottom: 12,
+        right: 12,
+        child: IgnorePointer(
+          child: QualityMonitor(
+            _ffi.qualityMonitorModel,
+            startedAt: widget.toolbarState.sessionStartedAt,
+          ),
+        ),
       ),
     );
     return Stack(

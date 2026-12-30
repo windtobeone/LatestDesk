@@ -305,14 +305,16 @@ class FileModel {
       final toPath = otherSideData.directory.path;
       final isWindows = otherSideData.options.isWindows;
       final showHidden = otherSideData.options.showHidden;
-      final jobID = jobController.addTransferJob(entry, false);
+      final destPath = PathUtil.join(toPath, entry.name, isWindows);
+      final jobID =
+          jobController.addTransferJob(entry, false, toPath: destPath);
       jobController.registerTransferConflictBatch([jobID],
           batchId: int.tryParse(obj['batchId']?.toString() ?? ''));
       webSendLocalFiles(
         handleIndex: handleIndex,
         actId: jobID,
         path: entry.path,
-        to: PathUtil.join(toPath, entry.name, isWindows),
+        to: destPath,
         fileNum: 0,
         includeHidden: showHidden,
         isRemote: false,
@@ -443,7 +445,10 @@ class FileController {
         sessionId: sessionId, name: "local_dir", value: savedDir);
     }
     Future<bool> tryOpenReadyDirs() async {
+      final preferThisPc =
+          isDesktop && options.value.isWindows && savedDir.isEmpty;
       final dirs = <String>{
+        if (preferThisPc) '/',
         if (directory.value.path.isNotEmpty) directory.value.path,
         if (savedDir.isNotEmpty) savedDir,
         options.value.home,
@@ -489,7 +494,12 @@ class FileController {
 
   void toggleShowHidden({bool? showHidden}) {
     options.value.showHidden = showHidden ?? !options.value.showHidden;
+    options.refresh();
     refresh();
+  }
+
+  void goToThisPc() {
+    openDirectory('/');
   }
 
   void changeSortStyle(SortBy sort, {bool? isLocal, bool ascending = true}) {
@@ -651,7 +661,9 @@ class FileController {
     final transferJobs = <(Entry, int)>[];
     final transferJobIds = <int>[];
     for (var from in items.items) {
-      final jobID = jobController.addTransferJob(from, isRemoteToLocal);
+      final destPath = PathUtil.join(toPath, from.name, isWindows);
+      final jobID = jobController.addTransferJob(from, isRemoteToLocal,
+          toPath: destPath);
       // Keep this check before PathUtil.join: Rust does not receive the selected
       // root separately, and Web transfers bypass Rust validation.
       if (isRemoteToLocal &&
@@ -1119,12 +1131,13 @@ class JobController {
   }
 
   // return jobID
-  int addTransferJob(Entry from, bool isRemoteToLocal) {
+  int addTransferJob(Entry from, bool isRemoteToLocal, {String toPath = ''}) {
     final jobID = JobController.jobID.next();
     jobTable.add(JobProgress()
       ..type = JobType.transfer
       ..fileName = path.basename(from.path)
       ..jobName = from.path
+      ..to = toPath
       ..totalSize = from.size
       ..state = JobState.inProgress
       ..id = jobID
@@ -1311,6 +1324,43 @@ class JobController {
   Future<void> cancelJob(int id) async {
     unregisterTransferConflictJob(id);
     await bind.sessionCancelJob(sessionId: sessionId, actId: id);
+  }
+
+  bool get hasActiveJobs => jobTable.any((job) =>
+      job.state == JobState.inProgress ||
+      job.state == JobState.none ||
+      job.state == JobState.paused);
+
+  bool get hasFinishedJobs => jobTable
+      .any((job) => job.state == JobState.done || job.state == JobState.error);
+
+  Future<void> cancelAllActiveJobs() async {
+    final activeIds = <int>[];
+    for (final job in jobTable) {
+      if (job.state == JobState.inProgress ||
+          job.state == JobState.none ||
+          job.state == JobState.paused) {
+        activeIds.add(job.id);
+        job.state = JobState.done;
+        job.err = 'cancel';
+        job.recvJobRes = true;
+      }
+    }
+    if (activeIds.isEmpty) return;
+    jobTable.refresh();
+    for (final id in activeIds) {
+      try {
+        await cancelJob(id);
+      } catch (e) {
+        debugPrint('Failed to cancel active job $id: $e');
+      }
+    }
+  }
+
+  void clearFinishedJobs() {
+    jobTable.removeWhere(
+        (job) => job.state == JobState.done || job.state == JobState.error);
+    jobTable.refresh();
   }
 
   Future<void> cancelTransferConflictBatch(int jobId) async {
@@ -1792,6 +1842,8 @@ class Entry {
   String name = "";
   String path = "";
   int size = 0;
+  String? displayLabel;
+  bool isQuickAccess = false;
 
   Entry();
 
@@ -2068,7 +2120,7 @@ class SelectedItems {
 
   void selectAll(List<Entry> entries) {
     items.clear();
-    items.addAll(entries);
+    items.addAll(entries.where((e) => !e.isDrive));
   }
 
   static bool valid(RxList<Entry> items) {

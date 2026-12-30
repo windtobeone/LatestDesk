@@ -12,7 +12,8 @@ import '../common/widgets/keyboard_shortcuts/shortcut_actions.dart';
 import '../common/widgets/toolbar.dart'
     show allowDisplaySwitchInPrivacyMode, showVirtualDisplayMenu;
 import '../consts.dart';
-import '../desktop/widgets/remote_toolbar.dart' show ToolbarState;
+import '../desktop/widgets/remote_toolbar.dart'
+    show ToolbarState, useDesktopTitlebarControls;
 import 'chat_model.dart' show ChatModel, MessageKey, VoiceCallStatus;
 import '../desktop/widgets/tabbar_widget.dart' show DesktopTabController;
 import '../models/model.dart';
@@ -455,9 +456,15 @@ void registerSessionShortcutActions(
 
   // Toggle Toolbar — desktop only. ToolbarState is window/session-scoped,
   // owned by the RemotePage that hosts this session.
+  // In fullscreen (UU-style zero-overlay ergonomics), Ctrl+Alt+G toggles the
+  // fullscreen floating-toolbar hidden state; otherwise it toggles toolbar visibility.
   if (toolbarState != null) {
     ffi.shortcutModel.register(kShortcutActionToggleToolbar, () {
-      toolbarState.switchHide(sessionId);
+      if (useDesktopTitlebarControls(ffi)) {
+        toolbarState.switchHideInFullscreen();
+      } else {
+        toolbarState.switchHide(sessionId);
+      }
     });
     ffi.shortcutModel.register(kShortcutActionPinToolbar, () {
       toolbarState.switchPin();

@@ -140,6 +140,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           mainAxisSize: MainAxisSize.min,
           children: [
             _RelativeMouseModeHint(tabController: tabController),
+            RemoteTitlebarControls(tabController: tabController),
             const AddButton(),
           ],
         ),
@@ -255,18 +256,30 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     final sessionId = ffi.sessionId;
     final toolbarState = remotePage.toolbarState;
     menu.addAll([
-      MenuEntryButton<String>(
-        childBuilder: (TextStyle? style) => Obx(() => Text(
-              translate(
-                  toolbarState.hide.isTrue ? 'Show Toolbar' : 'Hide Toolbar'),
-              style: style,
-            )),
-        proc: () {
-          toolbarState.switchHide(sessionId);
-          cancelFunc();
-        },
-        padding: padding,
-      ),
+      if (useDesktopTitlebarControls(ffi))
+        MenuEntrySwitch<String>(
+          switchType: SwitchType.scheckbox,
+          text: translate('Hide toolbar in fullscreen'),
+          getter: () async => toolbarState.hideInFullscreen.value,
+          setter: (bool v) async {
+            await toolbarState.setHideInFullscreen(v);
+            cancelFunc();
+          },
+          padding: padding,
+        )
+      else
+        MenuEntryButton<String>(
+          childBuilder: (TextStyle? style) => Obx(() => Text(
+                translate(
+                    toolbarState.hide.isTrue ? 'Show Toolbar' : 'Hide Toolbar'),
+                style: style,
+              )),
+          proc: () {
+            toolbarState.switchHide(sessionId);
+            cancelFunc();
+          },
+          padding: padding,
+        ),
     ]);
 
     if (tabController.state.value.tabs.length > 1) {

@@ -1212,7 +1212,7 @@ class InputModel {
     final keyName = physicalKeyName(key);
     if (keyName == null) return null;
     final config = ShortcutModel.config(active: true);
-    if (!config.enabled || config.passThrough) return null;
+    if (config.passThrough) return null;
     final mods = <String>[];
     if (isMacOS || isIOS || isWebOnMacOs) {
       if (commandPressed) mods.add('primary');
@@ -1222,6 +1222,13 @@ class InputModel {
     }
     if (altPressed) mods.add('alt');
     if (shiftPressed) mods.add('shift');
+    if (!config.enabled) {
+      if (listEquals(mods, const ['primary', 'alt'])) {
+        if (keyName == 'f') return kShortcutActionToggleFullscreen;
+        if (keyName == 'g') return kShortcutActionToggleToolbar;
+      }
+      return null;
+    }
     for (final binding in config.bindings) {
       final action = binding['action'];
       final key = binding['key'];
