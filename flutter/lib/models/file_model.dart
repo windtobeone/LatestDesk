@@ -769,26 +769,49 @@ class FileController {
     }
   }
 
-  bool _removeCheckboxRemember = false;
-
   Future<void> removeAction(SelectedItems items) async {
-    _removeCheckboxRemember = false;
     if (items.isLocal != isLocal) {
       debugPrint("Failed to removeFile, wrong files");
       return;
     }
+    final targets =
+        items.items.where((e) => e.isFile || e.isDirectory).toList();
+    if (targets.isEmpty) {
+      return;
+    }
+
+    // Confirm once upfront for the entire selection (single file, folder, or batch)
+    // instead of prompting repeatedly per file.
+    final String title;
+    final String content;
+    if (targets.length == 1) {
+      final single = targets.first;
+      title = single.isDirectory
+          ? translate("Confirm Delete")
+          : translate("Are you sure you want to delete this file?");
+      content = single.path;
+    } else {
+      title = "${translate("Confirm Delete")} (${targets.length})";
+      const maxPreview = 5;
+      final lines = targets.take(maxPreview).map((e) => e.path).toList();
+      if (targets.length > maxPreview) {
+        lines.add("... (+${targets.length - maxPreview})");
+      }
+      content = lines.join("\n");
+    }
+
+    final confirm = await showRemoveDialog(title, content, false);
+    if (confirm != true) {
+      return;
+    }
+
     final isWindows = options.value.isWindows;
-    await Future.forEach(items.items.toList(), (Entry item) async {
+    for (final item in targets) {
       final jobID = JobController.jobID.next();
-      var title = "";
-      var content = "";
       late final List<Entry> entries;
       if (item.isFile) {
-        title = translate("Are you sure you want to delete this file?");
-        content = item.name;
         entries = [item];
       } else if (item.isDirectory) {
-        title = translate("Not an empty directory");
         dialogManager?.showLoading(translate("Waiting"));
         final FileDirectory fd;
         try {
@@ -803,7 +826,7 @@ class FileController {
           } else {
             debugPrint("removeAction error msgbox failed: $e");
           }
-          return;
+          continue;
         }
         if (fd.path.isEmpty) {
           fd.path = item.path;
@@ -812,27 +835,18 @@ class FileController {
         dialogManager?.dismissAll();
         if (fd.entries.isEmpty) {
           var deleteJobId = jobController.addDeleteDirJob(item, !isLocal, 0);
-          final confirm = await showRemoveDialog(
-              translate(
-                  "Are you sure you want to delete this empty directory?"),
-              item.name,
-              false);
-          if (confirm == true) {
-            await sendRemoveEmptyDir(
-              item.path,
-              0,
-              deleteJobId,
-            );
-          } else {
-            jobController.updateJobStatus(deleteJobId,
-                error: "cancel", state: JobState.done);
-          }
-          return;
+          await sendRemoveEmptyDir(
+            item.path,
+            0,
+            deleteJobId,
+          );
+          continue;
         }
         entries = fd.entries;
       } else {
         entries = [];
       }
+
       int deleteJobId;
       if (item.isDirectory) {
         deleteJobId =
@@ -842,52 +856,18 @@ class FileController {
       }
 
       for (var i = 0; i < entries.length; i++) {
-        final dirShow = item.isDirectory
-            ? "${translate("Are you sure you want to delete the file of this directory?")}\n"
-            : "";
-        final count = entries.length > 1 ? "${i + 1}/${entries.length}" : "";
-        content = "$dirShow\n\n${entries[i].path}".trim();
-        final confirm = await showRemoveDialog(
-          count.isEmpty ? title : "$title ($count)",
-          content,
-          item.isDirectory,
-        );
         try {
-          if (confirm == true) {
-            sendRemoveFile(entries[i].path, i, deleteJobId);
-            final res = await jobController.jobResultListener.start();
-            // handle remove res;
-            if (item.isDirectory &&
-                res['file_num'] == (entries.length - 1).toString()) {
-              await sendRemoveEmptyDir(item.path, i, deleteJobId);
-            }
-          } else {
-            jobController.updateJobStatus(deleteJobId,
-                file_num: i, error: "cancel");
-          }
-          if (_removeCheckboxRemember) {
-            if (confirm == true) {
-              for (var j = i + 1; j < entries.length; j++) {
-                sendRemoveFile(entries[j].path, j, deleteJobId);
-                final res = await jobController.jobResultListener.start();
-                if (item.isDirectory &&
-                    res['file_num'] == (entries.length - 1).toString()) {
-                  await sendRemoveEmptyDir(item.path, i, deleteJobId);
-                }
-              }
-            } else {
-              jobController.updateJobStatus(deleteJobId,
-                  error: "cancel",
-                  file_num: entries.length,
-                  state: JobState.done);
-            }
-            break;
+          sendRemoveFile(entries[i].path, i, deleteJobId);
+          final res = await jobController.jobResultListener.start();
+          if (item.isDirectory &&
+              res['file_num'] == (entries.length - 1).toString()) {
+            await sendRemoveEmptyDir(item.path, i, deleteJobId);
           }
         } catch (e) {
           print("remove error: $e");
         }
       }
-    });
+    }
     refresh();
   }
 
@@ -922,21 +902,6 @@ class FileController {
                 color: Colors.red,
               ),
             ).paddingOnly(top: 20),
-            showCheckbox
-                ? CheckboxListTile(
-                    contentPadding: const EdgeInsets.all(0),
-                    dense: true,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    title: Text(
-                      translate("Do this for all conflicts"),
-                    ),
-                    value: _removeCheckboxRemember,
-                    onChanged: (v) {
-                      if (v == null) return;
-                      setState(() => _removeCheckboxRemember = v);
-                    },
-                  )
-                : const SizedBox.shrink()
           ],
         ),
         actions: [

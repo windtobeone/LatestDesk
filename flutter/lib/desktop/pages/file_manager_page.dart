@@ -1028,10 +1028,7 @@ class _FileManagerViewState extends State<FileManagerView> {
       ),
     );
 
-    final deviceTitle = Obx(() {
-      final name = _deviceName();
-      return Flexible(
-        child: Tooltip(
+    Widget buildDeviceTitleText(String name) => Tooltip(
           message: name,
           waitDuration: const Duration(milliseconds: 400),
           child: Text(
@@ -1045,9 +1042,16 @@ class _FileManagerViewState extends State<FileManagerView> {
               letterSpacing: -0.2,
             ),
           ),
-        ),
-      );
-    });
+        );
+
+    // Keep Flexible as a direct child of Row, and only wrap remote title in Obx
+    // because local hostname is a plain String (using Obx without reading an Rx
+    // throws a GetX error in release mode and renders a grey ErrorWidget).
+    final deviceTitle = Flexible(
+      child: isLocal
+          ? buildDeviceTitleText(_deviceName())
+          : Obx(() => buildDeviceTitleText(_deviceName())),
+    );
 
     final sendBtn = _buildSendActionButton(context);
 

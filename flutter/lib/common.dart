@@ -74,6 +74,9 @@ int androidVersion = 0;
 bool _linuxWindowResizable = true;
 
 // Only used on Windows(window manager).
+const double kMainWindowMinWidth = 900.0;
+const double kMainWindowMinHeight = 640.0;
+
 bool _ignoreDevicePixelRatio = true;
 
 /// only available for Windows target
@@ -2066,6 +2069,10 @@ Future<bool> restoreWindowPosition(WindowType type,
     debugPrint("No window position saved, trying to center the window.");
     switch (type) {
       case WindowType.Main:
+        if (!bind.isIncomingOnly()) {
+          await windowManager.setSize(
+              const Size(kMainWindowMinWidth, kMainWindowMinHeight));
+        }
         // Center the main window only if no position is saved (on first run).
         if (isWindows || isLinux) {
           await windowManager.center();
