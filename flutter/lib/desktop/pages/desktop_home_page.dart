@@ -822,7 +822,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                             ),
                           ),
                         ),
-                      if (!bind.isDisableSettings())
+                      if (showOneTime &&
+                          !bind.isDisableSettings() &&
+                          DesktopSettingPage.tabKeys
+                              .contains(SettingsTabKey.safety))
                         Tooltip(
                           message: translate('Change Password'),
                           child: InkWell(
