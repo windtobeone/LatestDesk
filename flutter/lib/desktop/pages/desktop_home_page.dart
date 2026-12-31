@@ -1360,6 +1360,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   }
 
   _updateWindowSize() {
+    if (!isInHomePage()) {
+      return;
+    }
     final contentObj = _childKey.currentContext?.findRenderObject();
     if (contentObj is! RenderBox) {
       return;

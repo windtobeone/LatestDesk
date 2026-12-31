@@ -60,8 +60,26 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
     if (bind.isIncomingOnly()) {
       tabController.onSelected = (key) {
         if (key == kTabLabelHomePage) {
-          windowManager.setSize(getIncomingOnlyHomeSize());
-          setResizable(false);
+          final settingIndex = tabController.state.value.tabs
+              .indexWhere((t) => t.key == kTabLabelSettingPage);
+          if (settingIndex >= 0) {
+            tabController.remove(settingIndex);
+            return;
+          }
+          final pageController = tabController.state.value.pageController;
+          if (pageController.hasClients) {
+            pageController.jumpToPage(0);
+          }
+          if (stateGlobal.isMaximized.isTrue) {
+            windowManager.unmaximize().then((_) {
+              if (!mounted || !isInHomePage()) return;
+              windowManager.setSize(getIncomingOnlyHomeSize());
+              setResizable(false);
+            });
+          } else {
+            windowManager.setSize(getIncomingOnlyHomeSize());
+            setResizable(false);
+          }
         } else {
           windowManager.setSize(getIncomingOnlySettingsSize());
           setResizable(true);

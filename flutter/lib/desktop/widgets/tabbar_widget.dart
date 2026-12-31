@@ -157,6 +157,9 @@ class DesktopTabController {
       if (val != null) {
         val.selected = index;
         Future.delayed(Duration(milliseconds: 100), (() {
+          if (val.selected != index || index >= val.tabs.length) {
+            return;
+          }
           if (val.pageController.hasClients) {
             val.pageController.jumpToPage(index);
           }
