@@ -173,7 +173,7 @@ export default class Connection {
     try {
       this._closed = false;
       this.startQualityStats();
-      await this._start(id);
+      await this._start(id, 0);
     } catch (e: any) {
       if (this._closed) return;
       this.msgbox(
@@ -184,7 +184,8 @@ export default class Connection {
     }
   }
 
-  async _start(id: string) {
+  async _start(rawId: string, offlineRetryCount: number = 0): Promise<void> {
+    const id = (rawId || "").trim().replace(/\s+/g, "");
     if (!this._options) {
       this._options = globals.getPeers()[id] || {};
     }
@@ -338,6 +339,14 @@ export default class Connection {
             this.msgbox("error", "Error", "ID does not exist");
             break;
           case rendezvous.PunchHoleResponse_Failure.OFFLINE:
+            if (offlineRetryCount < 1 && !this._closed) {
+              console.info(
+                `[Signaling] Peer ${id} reported OFFLINE, retrying once in 1500ms...`
+              );
+              await sleep(1500);
+              if (this._closed) return;
+              return this._start(id, offlineRetryCount + 1);
+            }
             this.msgbox("error", "Error", "Remote desktop is offline");
             break;
           case rendezvous.PunchHoleResponse_Failure.LICENSE_MISMATCH:
