@@ -58,6 +58,11 @@ export default class Connection {
   _rawPassword: string | undefined;
   _keyboardCaptureActive: boolean = false;
   _activeKeys: Set<string> = new Set<string>();
+  _consumedShortcutCodes: Set<string> = new Set<string>();
+  _passthroughShortcutCodes: Set<string> = new Set<string>();
+  private _boundKeyDown?: (e: KeyboardEvent) => void;
+  private _boundKeyUp?: (e: KeyboardEvent) => void;
+  private _boundBlur?: () => void;
   connType: rendezvous.ConnType = rendezvous.ConnType.DEFAULT_CONN;
   isTerminalAdmin: boolean = false;
   osUsername?: string;
@@ -691,6 +696,18 @@ export default class Connection {
 
   close() {
     this._closed = true;
+    this.unbindKeyboardHook();
+    if (globals.isBrowserFullscreen()) {
+      globals.setBrowserFullscreen(false);
+    } else if (
+      typeof navigator !== "undefined" &&
+      (navigator as any).keyboard &&
+      typeof (navigator as any).keyboard.unlock === "function"
+    ) {
+      try {
+        (navigator as any).keyboard.unlock();
+      } catch {}
+    }
     this._pendingMouseMove = null;
     if (this._mouseMoveRaf !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(this._mouseMoveRaf);
@@ -1407,96 +1424,127 @@ export default class Connection {
     }
   }
 
+  private _isPrimaryAltShortcut(e: KeyboardEvent, code: string, keyChar: string): boolean {
+    const isMac =
+      typeof navigator !== "undefined" &&
+      /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
+    const primary = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+    if (!primary || !e.altKey || e.shiftKey) return false;
+    return e.code === code || (typeof e.key === "string" && e.key.toLowerCase() === keyChar);
+  }
+
+  unbindKeyboardHook() {
+    if (this._boundKeyDown) {
+      window.removeEventListener('keydown', this._boundKeyDown, true);
+      this._boundKeyDown = undefined;
+    }
+    if (this._boundKeyUp) {
+      window.removeEventListener('keyup', this._boundKeyUp, true);
+      this._boundKeyUp = undefined;
+    }
+    if (this._boundBlur) {
+      window.removeEventListener('blur', this._boundBlur);
+      this._boundBlur = undefined;
+    }
+    this._consumedShortcutCodes.clear();
+    this._passthroughShortcutCodes.clear();
+  }
+
   bindKeyboardHook() {
-    window.addEventListener('keydown', (e: KeyboardEvent) => {
-      if (this.isViewOnly()) return;
-      if (!this._keyboardCaptureActive) return;
-      
-      // Intercept F11 to programmatically toggle Fullscreen API
-      if (e.key === 'F11' || e.code === 'F11') {
+    this.unbindKeyboardHook();
+
+    this._boundKeyDown = (e: KeyboardEvent) => {
+      if (this._closed) return;
+
+      // Intercept F11 and Ctrl+Alt+F (Cmd+Alt+F on macOS) synchronously inside user gesture
+      // so the browser Fullscreen API always succeeds and never leaks the shortcut to the remote host.
+      const isF11 = e.key === 'F11' || e.code === 'F11';
+      const isToggleFs = this._isPrimaryAltShortcut(e, 'KeyF', 'f');
+      if (isF11 || isToggleFs) {
         e.preventDefault();
         e.stopPropagation();
-        if (!document.fullscreenElement) {
-          document.documentElement.requestFullscreen().catch((err) => {
-            console.error("[JS Bridge Keyboard] Failed to enter fullscreen:", err);
-          });
-        } else {
-          document.exitFullscreen().catch((err) => {
-            console.error("[JS Bridge Keyboard] Failed to exit fullscreen:", err);
-          });
+        if (!e.repeat) {
+          this._consumedShortcutCodes.add(e.code);
+          this.releaseAllHeldKeys();
+          globals.toggleBrowserFullscreen();
         }
         return;
       }
 
+      // Let Ctrl+Alt+G (Cmd+Alt+G on macOS) pass through to Flutter to toggle the remote toolbar
+      // instead of forwarding it to the remote host.
+      if (this._isPrimaryAltShortcut(e, 'KeyG', 'g')) {
+        if (!e.repeat) {
+          this._passthroughShortcutCodes.add(e.code);
+          this.releaseAllHeldKeys();
+        }
+        return;
+      }
+
+      if (this.isViewOnly()) return;
+      if (!this._keyboardCaptureActive) return;
+
       if (this.isBrowserSystemShortcut(e)) return;
-      
+
       e.stopPropagation();
       e.preventDefault();
-      
+
       this._activeKeys.add(e.code);
-      
+
       let keyName: string | null = null;
       if (e.key && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && !e.code.startsWith("Numpad")) {
         keyName = e.key;
       } else {
         keyName = browserKeyToHbbKey(e);
       }
-      
+
       if (keyName) {
         this.inputKey(keyName, true, false, e.altKey, e.ctrlKey, e.shiftKey, e.metaKey);
       }
-    }, true); // Capture phase
+    };
 
-    window.addEventListener('keyup', (e: KeyboardEvent) => {
-      if (this.isViewOnly()) return;
-      if (!this._keyboardCaptureActive) return;
-      
-      // Intercept F11 keyup
-      if (e.key === 'F11' || e.code === 'F11') {
+    this._boundKeyUp = (e: KeyboardEvent) => {
+      if (this._closed) return;
+
+      if (this._consumedShortcutCodes.delete(e.code) || e.key === 'F11' || e.code === 'F11') {
         e.preventDefault();
         e.stopPropagation();
         return;
       }
 
+      if (this._passthroughShortcutCodes.delete(e.code)) {
+        return;
+      }
+
+      if (this.isViewOnly()) return;
+      if (!this._keyboardCaptureActive) return;
+
       if (this.isBrowserSystemShortcut(e)) return;
-      
+
       e.stopPropagation();
       e.preventDefault();
-      
+
       this._activeKeys.delete(e.code);
-      
+
       let keyName: string | null = null;
       if (e.key && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && !e.code.startsWith("Numpad")) {
         keyName = e.key;
       } else {
         keyName = browserKeyToHbbKey(e);
       }
-      
+
       if (keyName) {
         this.inputKey(keyName, false, false, e.altKey, e.ctrlKey, e.shiftKey, e.metaKey);
       }
-    }, true); // Capture phase
+    };
 
-    document.addEventListener('fullscreenchange', () => {
-      const hasKeyboardAPI = !!(navigator as any).keyboard;
-      const hasLockFunc = hasKeyboardAPI && typeof (navigator as any).keyboard.lock === 'function';
-
-      if (document.fullscreenElement) {
-        if (hasLockFunc) {
-          (navigator as any).keyboard.lock().catch((err: any) => {
-            console.error("[JS Keyboard Hook] Failed to lock keyboard:", err);
-          });
-        }
-      } else {
-        if (hasKeyboardAPI && typeof (navigator as any).keyboard.unlock === 'function') {
-          (navigator as any).keyboard.unlock();
-        }
-      }
-    });
-
-    window.addEventListener('blur', () => {
+    this._boundBlur = () => {
       this.setKeyboardCaptureActive(false);
-    });
+    };
+
+    window.addEventListener('keydown', this._boundKeyDown, true); // Capture phase
+    window.addEventListener('keyup', this._boundKeyUp, true); // Capture phase
+    window.addEventListener('blur', this._boundBlur);
   }
 
   isBrowserSystemShortcut(e: KeyboardEvent): boolean {

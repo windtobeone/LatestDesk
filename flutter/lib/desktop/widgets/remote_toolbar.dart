@@ -1562,18 +1562,66 @@ class _LatencyPillState extends State<_LatencyPill> {
                       ),
                       if (showLabel) ...[
                         const SizedBox(width: 5),
-                        Text(
-                          delayMs != null ? '${delayMs}ms · $elapsed' : elapsed,
-                          style: TextStyle(
-                            fontSize: 11,
-                            height: 1.1,
-                            fontWeight: FontWeight.w600,
-                            color: active
-                                ? _ToolbarTheme.accentColor(context)
-                                : _ToolbarTheme.iconColor(context),
-                            fontFeatures: const [
-                              ui.FontFeature.tabularFigures(),
-                            ],
+                        SizedBox(
+                          width: 38,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerRight,
+                            child: Text(
+                              delayMs != null ? '${delayMs}ms' : '--ms',
+                              maxLines: 1,
+                              softWrap: false,
+                              style: TextStyle(
+                                fontSize: 11,
+                                height: 1.1,
+                                fontWeight: FontWeight.w600,
+                                color: active
+                                    ? _ToolbarTheme.accentColor(context)
+                                    : _ToolbarTheme.iconColor(context),
+                                fontFeatures: const [
+                                  ui.FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 10,
+                          child: Center(
+                            child: Text(
+                              '·',
+                              style: TextStyle(
+                                fontSize: 11,
+                                height: 1.1,
+                                fontWeight: FontWeight.w600,
+                                color: active
+                                    ? _ToolbarTheme.accentColor(context)
+                                    : _ToolbarTheme.iconColor(context),
+                              ),
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 54,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              elapsed,
+                              maxLines: 1,
+                              softWrap: false,
+                              style: TextStyle(
+                                fontSize: 11,
+                                height: 1.1,
+                                fontWeight: FontWeight.w600,
+                                color: active
+                                    ? _ToolbarTheme.accentColor(context)
+                                    : _ToolbarTheme.iconColor(context),
+                                fontFeatures: const [
+                                  ui.FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
                           ),
                         ),
                       ],

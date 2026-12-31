@@ -567,7 +567,7 @@ window.setByName = (name, value, value2) => {
       }
       break;
     case 'fullscreen':
-      localStorage.setItem('fullscreen', value);
+      setBrowserFullscreen(value === 'Y' || value === 'true' || value === true);
       break;
     case 'envvar':
       try {
@@ -835,6 +835,8 @@ function _getByName(name, arg) {
       return JSON.stringify(status);
     case 'is_using_public_server':
       return 'false';
+    case 'fullscreen':
+      return isBrowserFullscreen() ? 'Y' : 'N';
     case 'options':
       return getMergedOptions();
     case 'peers':
@@ -973,6 +975,101 @@ export function copyToClipboard(text) {
       document.body.removeChild(textarea);
     }
   }
+}
+
+export function isBrowserFullscreen() {
+  if (typeof document === 'undefined') return false;
+  return Boolean(
+    document.fullscreenElement ||
+    document.webkitFullscreenElement ||
+    document.mozFullScreenElement ||
+    document.msFullscreenElement
+  );
+}
+
+function _syncKeyboardLockForFullscreen(active) {
+  const kb = typeof navigator !== 'undefined' ? navigator.keyboard : null;
+  if (!kb) return;
+  if (active && curConn && !curConn._closed) {
+    if (typeof kb.lock === 'function') {
+      kb.lock().catch(() => {});
+    }
+  } else if (typeof kb.unlock === 'function') {
+    try {
+      kb.unlock();
+    } catch (_) {}
+  }
+}
+
+function _notifyFullscreenChanged() {
+  const active = isBrowserFullscreen();
+  try {
+    localStorage.setItem('fullscreen', active ? 'Y' : 'N');
+  } catch (_) {}
+  _syncKeyboardLockForFullscreen(active);
+  if (typeof window.onFullscreenChanged === 'function') {
+    window.onFullscreenChanged(active);
+  }
+}
+
+export function setBrowserFullscreen(enter) {
+  if (typeof document === 'undefined') return;
+  const currentlyFs = isBrowserFullscreen();
+  if (enter) {
+    if (currentlyFs) {
+      _notifyFullscreenChanged();
+      return;
+    }
+    const root = document.documentElement;
+    const req =
+      root.requestFullscreen ||
+      root.webkitRequestFullscreen ||
+      root.mozRequestFullScreen ||
+      root.msRequestFullscreen;
+    if (typeof req === 'function') {
+      try {
+        const p = req.call(root);
+        if (p && typeof p.catch === 'function') {
+          p.catch((err) => {
+            console.warn('[Web Fullscreen] requestFullscreen rejected:', err);
+          });
+        }
+      } catch (err) {
+        console.warn('[Web Fullscreen] requestFullscreen error:', err);
+      }
+    }
+  } else {
+    if (!currentlyFs) {
+      _notifyFullscreenChanged();
+      return;
+    }
+    const exit =
+      document.exitFullscreen ||
+      document.webkitExitFullscreen ||
+      document.mozCancelFullScreen ||
+      document.msExitFullscreen;
+    if (typeof exit === 'function') {
+      try {
+        const p = exit.call(document);
+        if (p && typeof p.catch === 'function') {
+          p.catch((err) => {
+            console.warn('[Web Fullscreen] exitFullscreen rejected:', err);
+          });
+        }
+      } catch (err) {
+        console.warn('[Web Fullscreen] exitFullscreen error:', err);
+      }
+    }
+  }
+}
+
+export function toggleBrowserFullscreen() {
+  setBrowserFullscreen(!isBrowserFullscreen());
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('fullscreenchange', _notifyFullscreenChanged);
+  document.addEventListener('webkitfullscreenchange', _notifyFullscreenChanged);
 }
 
 window.addEventListener('error', (event) => {

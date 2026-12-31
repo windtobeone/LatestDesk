@@ -80,11 +80,13 @@ class StateGlobal {
     if (_fullscreen.value != v) {
       _fullscreen.value = v;
       _showTabBar.value = !_fullscreen.value;
-      if (isWebDesktop) {
+      if (isWeb) {
         procFullscreenWeb();
       } else {
         procFullscreenNative(procWnd);
       }
+    } else if (isWeb) {
+      procFullscreenWeb();
     }
   }
 
@@ -133,9 +135,10 @@ class StateGlobal {
   }
 
   StateGlobal._() {
-    if (isWebDesktop) {
+    if (isWeb) {
       platformFFI.setFullscreenCallback((v) {
         _fullscreen.value = v;
+        _showTabBar.value = !v;
       });
     }
   }
