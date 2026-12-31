@@ -18,6 +18,7 @@ class Peer {
   String rdpPort;
   String rdpUsername;
   bool online = false;
+  bool hasServerOnline = false;
   String loginName; //login username
   String device_group_name;
   String note;
@@ -45,6 +46,8 @@ class Peer {
         loginName = json['loginName'] ?? '',
         device_group_name = json['device_group_name'] ?? '',
         note = json['note'] is String ? json['note'] : '',
+        online = json['is_online'] == true,
+        hasServerOnline = json['is_online'] is bool,
         sameServer = json['same_server'];
 
   Map<String, dynamic> toJson() {
@@ -257,8 +260,10 @@ class Peers extends ChangeNotifier {
     }
 
     for (var peer in peers) {
-      final state = onlineStates[peer.id];
-      peer.online = state != null && state != false;
+      if (!peer.hasServerOnline) {
+        final state = onlineStates[peer.id];
+        peer.online = state != null && state != false;
+      }
     }
     event = UpdateEvent.load;
     notifyListeners();

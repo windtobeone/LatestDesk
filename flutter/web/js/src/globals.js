@@ -1,4 +1,5 @@
 import Connection from "./connection";
+import Websock from "./websock";
 import _sodium from "libsodium-wrappers";
 import { CursorData } from "./message";
 import { loadVp9 } from "./codec";
@@ -7,11 +8,13 @@ import { checkIfRetry, version } from "./gen_js_from_hbb";
 import { getSupportedLangsJson, initZstd, translate } from "./common";
 import {
   getAppName,
+  getDefaultRendezvousHost,
   getEffectiveOption,
   getMergedOptions,
   isOverriddenOption,
   parseCustomConfig,
   resolveApiServer,
+  resolveWsUrl,
 } from "./custom_config";
 import PCMPlayer from "pcm-player";
 
@@ -659,9 +662,128 @@ window.setByName = (name, value, value2) => {
         }
       }
       break;
+    case 'query_onlines':
+      try {
+        const ids = JSON.parse(value);
+        if (Array.isArray(ids) && ids.length > 0) {
+          queryOnlineStates(ids);
+        }
+      } catch (e) {
+        console.error("setByName('query_onlines') error:", e);
+      }
+      break;
     default:
       break;
   }
+}
+
+let _onlineWs = null;
+let _onlineWsUri = '';
+let _onlineIdleTimer = null;
+let _onlineQueryChain = Promise.resolve();
+
+function _closeOnlineWs() {
+  if (_onlineIdleTimer) {
+    clearTimeout(_onlineIdleTimer);
+    _onlineIdleTimer = null;
+  }
+  if (_onlineWs) {
+    try {
+      _onlineWs.close();
+    } catch (_) {}
+    _onlineWs = null;
+    _onlineWsUri = '';
+  }
+}
+
+function _bumpOnlineIdleTimer() {
+  if (_onlineIdleTimer) {
+    clearTimeout(_onlineIdleTimer);
+  }
+  _onlineIdleTimer = setTimeout(_closeOnlineWs, 20000);
+}
+
+async function _ensureOnlineWs() {
+  const host = getDefaultRendezvousHost();
+  const uri = resolveWsUrl(host, false);
+  if (
+    _onlineWs &&
+    _onlineWsUri === uri &&
+    _onlineWs._status === 'open' &&
+    _onlineWs._websocket &&
+    _onlineWs._websocket.readyState === WebSocket.OPEN
+  ) {
+    _bumpOnlineIdleTimer();
+    return _onlineWs;
+  }
+  _closeOnlineWs();
+  const ws = new Websock(uri, true);
+  _onlineWs = ws;
+  _onlineWsUri = uri;
+  await ws.open(6000);
+  _bumpOnlineIdleTimer();
+  return ws;
+}
+
+function queryOnlineStates(rawIds) {
+  const uniqueIds = [];
+  const seen = new Set();
+  for (const raw of rawIds) {
+    const id = typeof raw === 'string' ? raw.trim() : '';
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      uniqueIds.push(id);
+    }
+  }
+  if (uniqueIds.length === 0) return;
+
+  _onlineQueryChain = _onlineQueryChain
+    .then(async () => {
+      const CHUNK_SIZE = 500;
+      const myId = localStorage.getItem('my_id') || '';
+      for (let start = 0; start < uniqueIds.length; start += CHUNK_SIZE) {
+        const batch = uniqueIds.slice(start, start + CHUNK_SIZE);
+        try {
+          const ws = await _ensureOnlineWs();
+          ws.sendRendezvous({
+            online_request: {
+              id: myId,
+              peers: batch,
+            },
+          });
+          const resp = await ws.next(5000);
+          _bumpOnlineIdleTimer();
+          if (resp && resp.online_response) {
+            const states = resp.online_response.states || new Uint8Array(0);
+            const onlines = [];
+            const offlines = [];
+            for (let i = 0; i < batch.length; i++) {
+              const byteIdx = i >> 3;
+              const bitMask = 1 << (7 - (i & 7));
+              if (byteIdx < states.length && (states[byteIdx] & bitMask) !== 0) {
+                onlines.push(batch[i]);
+              } else {
+                offlines.push(batch[i]);
+              }
+            }
+            if (typeof window.onRegisteredEvent === 'function') {
+              window.onRegisteredEvent(
+                JSON.stringify({
+                  name: 'callback_query_onlines',
+                  onlines: onlines.join(','),
+                  offlines: offlines.join(','),
+                })
+              );
+            }
+          }
+        } catch (_) {
+          // Server may not support WS OnlineRequest yet or connection briefly reset; drop cleanly.
+          _closeOnlineWs();
+          break;
+        }
+      }
+    })
+    .catch(() => {});
 }
 
 window.getByName = (name, arg) => {

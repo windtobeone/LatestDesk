@@ -82,6 +82,7 @@ class PeerPayload {
   String user_name = '';
   String? device_group_name;
   String note = '';
+  bool? isOnline;
 
   PeerPayload.fromJson(Map<String, dynamic> json)
       : id = json['id'] ?? '',
@@ -90,7 +91,9 @@ class PeerPayload {
         user = json['user'] ?? '',
         user_name = json['user_name'] ?? '',
         device_group_name = json['device_group_name'] ?? '',
-        note = json['note'] ?? '';
+        note = json['note'] ?? '',
+        isOnline =
+            json['is_online'] is bool ? json['is_online'] as bool : null;
 
   static Peer toPeer(PeerPayload p) {
     return Peer.fromJson({
@@ -101,6 +104,7 @@ class PeerPayload {
       "hostname": p.info['device_name'],
       "device_group_name": p.device_group_name,
       "note": p.note,
+      if (p.isOnline != null) "is_online": p.isOnline,
     });
   }
 
