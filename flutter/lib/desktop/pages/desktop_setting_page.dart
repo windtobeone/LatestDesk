@@ -2963,76 +2963,79 @@ Widget _Card(
     {required String title,
     required List<Widget> children,
     List<Widget>? title_suffix}) {
-  final context = Get.context!;
-  final isDark = Theme.of(context).brightness == Brightness.dark;
-  final bgImage = getDiyBackgroundImage();
-  final cardColor = isDark ? const Color(0xFF222834) : Colors.white;
-  final borderColor =
-      isDark ? const Color(0xFF2F3747) : const Color(0xFFE3E8F1);
-  final dividerColor =
-      isDark ? const Color(0xFF2A3140) : const Color(0xFFEDF1F7);
-  final titleColor =
-      isDark ? const Color(0xFFF3F4F6) : const Color(0xFF111827);
+  return Builder(builder: (context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bgImage = getDiyBackgroundImage();
+    final cardColor = isDark ? const Color(0xFF222834) : Colors.white;
+    final borderColor =
+        isDark ? const Color(0xFF2F3747) : const Color(0xFFE3E8F1);
+    final dividerColor =
+        isDark ? const Color(0xFF2A3140) : const Color(0xFFEDF1F7);
+    final titleColor =
+        isDark ? const Color(0xFFF3F4F6) : const Color(0xFF111827);
 
-  return Row(
-    children: [
-      Expanded(
-        child: Align(
-          alignment: Alignment.topLeft,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 680),
-            child: Container(
-              margin: const EdgeInsets.fromLTRB(_kCardLeftMargin, 14, _kCardLeftMargin, 0),
-            decoration: BoxDecoration(
-              color: bgImage != null ? cardColor.withOpacity(0.86) : cardColor,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: borderColor, width: 1),
-              boxShadow: isDark || bgImage != null
-                  ? null
-                  : [
-                      BoxShadow(
-                        color: Colors.black.withOpacity(0.025),
-                        blurRadius: 6,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                      _kContentHMargin, 12, _kContentHMargin, 10),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          translate(title),
-                          textAlign: TextAlign.start,
-                          style: TextStyle(
-                            fontSize: _kTitleFontSize,
-                            fontWeight: FontWeight.w600,
-                            color: titleColor,
+    return Row(
+      children: [
+        Expanded(
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680),
+              child: Container(
+                margin: const EdgeInsets.fromLTRB(
+                    _kCardLeftMargin, 14, _kCardLeftMargin, 0),
+                decoration: BoxDecoration(
+                  color:
+                      bgImage != null ? cardColor.withOpacity(0.86) : cardColor,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: borderColor, width: 1),
+                  boxShadow: isDark || bgImage != null
+                      ? null
+                      : [
+                          BoxShadow(
+                            color: Colors.black.withOpacity(0.025),
+                            blurRadius: 6,
+                            offset: const Offset(0, 2),
                           ),
-                        ),
-                      ),
-                      ...?title_suffix,
-                    ],
-                  ),
+                        ],
                 ),
-                Divider(height: 1, thickness: 1, color: dividerColor),
-                const SizedBox(height: 6),
-                ...children.map(
-                    (e) => e.marginOnly(top: 4, right: _kContentHMargin)),
-                const SizedBox(height: 12),
-              ],
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                          _kContentHMargin, 12, _kContentHMargin, 10),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              translate(title),
+                              textAlign: TextAlign.start,
+                              style: TextStyle(
+                                fontSize: _kTitleFontSize,
+                                fontWeight: FontWeight.w600,
+                                color: titleColor,
+                              ),
+                            ),
+                          ),
+                          ...?title_suffix,
+                        ],
+                      ),
+                    ),
+                    Divider(height: 1, thickness: 1, color: dividerColor),
+                    const SizedBox(height: 6),
+                    ...children.map(
+                        (e) => e.marginOnly(top: 4, right: _kContentHMargin)),
+                    const SizedBox(height: 12),
+                  ],
+                ),
+              ),
             ),
           ),
         ),
-      ),
-      ),
-    ],
-  );
+      ],
+    );
+  });
 }
 
 // ignore: non_constant_identifier_names
