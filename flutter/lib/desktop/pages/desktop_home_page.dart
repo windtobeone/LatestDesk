@@ -120,6 +120,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   final RxBool _block = false.obs;
 
   final GlobalKey _childKey = GlobalKey();
+  final GlobalKey _bottomBarKey = GlobalKey();
 
   @override
   Widget build(BuildContext context) {
@@ -144,31 +145,35 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       child: _buildBlock(child: rowChild),
     );
 
-    if (!isIncomingOnly) {
+    final shortcuts = <ShortcutActivator, VoidCallback>{
+      if (!isIncomingOnly) ...{
+        SingleActivator(
+          LogicalKeyboardKey.keyK,
+          control: !isMacOS,
+          meta: isMacOS,
+        ): _focusRemoteIdInput,
+        SingleActivator(
+          LogicalKeyboardKey.keyL,
+          control: !isMacOS,
+          meta: isMacOS,
+        ): _focusRemoteIdInput,
+        SingleActivator(
+          LogicalKeyboardKey.keyF,
+          control: !isMacOS,
+          meta: isMacOS,
+        ): _focusPeerSearch,
+      },
+      if (!bind.isDisableSettings())
+        SingleActivator(
+          LogicalKeyboardKey.comma,
+          control: !isMacOS,
+          meta: isMacOS,
+        ): DesktopTabPage.onAddSetting,
+    };
+
+    if (shortcuts.isNotEmpty) {
       content = CallbackShortcuts(
-        bindings: <ShortcutActivator, VoidCallback>{
-          SingleActivator(
-            LogicalKeyboardKey.keyK,
-            control: !isMacOS,
-            meta: isMacOS,
-          ): _focusRemoteIdInput,
-          SingleActivator(
-            LogicalKeyboardKey.keyL,
-            control: !isMacOS,
-            meta: isMacOS,
-          ): _focusRemoteIdInput,
-          SingleActivator(
-            LogicalKeyboardKey.keyF,
-            control: !isMacOS,
-            meta: isMacOS,
-          ): _focusPeerSearch,
-          if (!bind.isDisableSettings())
-            SingleActivator(
-              LogicalKeyboardKey.comma,
-              control: !isMacOS,
-              meta: isMacOS,
-            ): DesktopTabPage.onAddSetting,
-        },
+        bindings: shortcuts,
         child: content,
       );
     }
@@ -224,11 +229,6 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           alignment: Alignment.center,
           child: loadPowered(context),
         ),
-      if (isIncomingOnly)
-        Align(
-          alignment: Alignment.center,
-          child: loadLogo(),
-        ),
       if (!bind.isDisableAccount() && !isIncomingOnly)
         buildAccountCard(context, palette),
       if (!isOutgoingOnly)
@@ -245,22 +245,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         }
         return helpWidget;
       }),
+      if (isIncomingOnly) const SizedBox(height: 12),
     ];
-
-    if (isIncomingOnly) {
-      children.addAll([
-        Divider(height: 16, thickness: 1, color: palette.divider),
-        OnlineStatusWidget(
-          onSvcStatusChanged: () {
-            if (isInHomePage()) {
-              Future.delayed(const Duration(milliseconds: 300), () {
-                _updateWindowSize();
-              });
-            }
-          },
-        ).marginOnly(bottom: 6, right: 6),
-      ]);
-    }
 
     final paneChild = Column(
       children: [
@@ -274,7 +260,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
             ),
           ),
         ),
-        if (!isIncomingOnly) buildBottomStatusBar(context, palette),
+        buildBottomStatusBar(context, palette, isIncomingOnly: isIncomingOnly),
       ],
     );
 
@@ -294,8 +280,13 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     );
   }
 
-  Widget buildBottomStatusBar(BuildContext context, _HomePalette palette) {
+  Widget buildBottomStatusBar(
+    BuildContext context,
+    _HomePalette palette, {
+    bool isIncomingOnly = false,
+  }) {
     return Container(
+      key: _bottomBarKey,
       decoration: BoxDecoration(
         border: Border(
           top: BorderSide(color: palette.divider, width: 1),
@@ -307,35 +298,63 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            const Expanded(
-              child: OnlineStatusWidget(),
+            Expanded(
+              child: OnlineStatusWidget(
+                onSvcStatusChanged: isIncomingOnly
+                    ? () {
+                        if (isInHomePage()) {
+                          Future.delayed(const Duration(milliseconds: 300), () {
+                            if (mounted) _updateWindowSize();
+                          });
+                        }
+                      }
+                    : null,
+              ),
             ),
             if (!bind.isDisableSettings()) ...[
-              Obx(() {
-                final active = DesktopHomePage.rightPaneSettingsOpen.value;
-                return Tooltip(
-                  message: active ? translate('Close') : translate('Settings'),
+              if (isIncomingOnly)
+                Tooltip(
+                  message: translate('Settings'),
                   child: InkWell(
                     borderRadius: BorderRadius.circular(6),
-                    onTap: DesktopHomePage.toggleInlineSettings,
+                    onTap: DesktopTabPage.onAddSetting,
                     child: Container(
                       padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(
-                        color: active
-                            ? palette.primarySoft
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
                       child: Icon(
-                        active ? Icons.settings : Icons.settings_outlined,
+                        Icons.settings_outlined,
                         size: 17,
-                        color:
-                            active ? palette.primary : palette.textSecondary,
+                        color: palette.textSecondary,
                       ),
                     ),
                   ),
-                );
-              }),
+                )
+              else
+                Obx(() {
+                  final active = DesktopHomePage.rightPaneSettingsOpen.value;
+                  return Tooltip(
+                    message:
+                        active ? translate('Close') : translate('Settings'),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: DesktopHomePage.toggleInlineSettings,
+                      child: Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: active
+                              ? palette.primarySoft
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Icon(
+                          active ? Icons.settings : Icons.settings_outlined,
+                          size: 17,
+                          color:
+                              active ? palette.primary : palette.textSecondary,
+                        ),
+                      ),
+                    ),
+                  );
+                }),
             ],
           ],
         ),
@@ -625,7 +644,6 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       builder: (context, model, child) {
         final showOneTime = model.approveMode != 'click' &&
             model.verificationMethod != kUsePermanentPassword;
-        final isIncomingOnly = bind.isIncomingOnly();
 
         void copyId() {
           Clipboard.setData(ClipboardData(text: model.serverId.text));
@@ -681,32 +699,6 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                         ),
                       ),
                     ),
-                    Tooltip(
-                      message: translate("desk_tip"),
-                      child: Icon(
-                        Icons.info_outline_rounded,
-                        size: 14,
-                        color: palette.textMuted,
-                      ),
-                    ),
-                    if (isIncomingOnly && !bind.isDisableSettings()) ...[
-                      const SizedBox(width: 4),
-                      Tooltip(
-                        message: translate('Settings'),
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(6),
-                          onTap: DesktopTabPage.onAddSetting,
-                          child: Padding(
-                            padding: const EdgeInsets.all(4),
-                            child: Icon(
-                              Icons.settings_outlined,
-                              size: 16,
-                              color: palette.textSecondary,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
                   ],
                 ),
                 const SizedBox(height: 8),
@@ -1365,16 +1357,19 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   }
 
   _updateWindowSize() {
-    RenderObject? renderObject = _childKey.currentContext?.findRenderObject();
-    if (renderObject == null) {
+    final contentObj = _childKey.currentContext?.findRenderObject();
+    if (contentObj is! RenderBox) {
       return;
     }
-    if (renderObject is RenderBox) {
-      final size = renderObject.size;
-      if (size != imcomingOnlyHomeSize) {
-        imcomingOnlyHomeSize = size;
-        windowManager.setSize(getIncomingOnlyHomeSize());
-      }
+    final bottomObj = _bottomBarKey.currentContext?.findRenderObject();
+    final bottomHeight = bottomObj is RenderBox ? bottomObj.size.height : 0.0;
+    final size = Size(
+      contentObj.size.width,
+      contentObj.size.height + bottomHeight,
+    );
+    if (size != imcomingOnlyHomeSize) {
+      imcomingOnlyHomeSize = size;
+      windowManager.setSize(getIncomingOnlyHomeSize());
     }
   }
 

@@ -31,7 +31,7 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
   Timer? _updateTimer;
 
   double get em => 14.0;
-  double? get height => bind.isIncomingOnly() ? null : em * 3;
+  double get minHeight => em * 3;
 
   void onUsePublicServerGuide() {
     const url = "https://rustdesk.com/pricing";
@@ -118,8 +118,7 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
                         : Color.fromARGB(255, 224, 79, 95)),
               ),
             ).marginSymmetric(horizontal: em),
-            Container(
-              width: isIncomingOnly ? 226 : null,
+            Flexible(
               child: _buildConnStatusMsg(),
             ),
             // stop
@@ -131,19 +130,26 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
         );
 
     return Container(
-      height: height,
+      constraints: BoxConstraints(minHeight: minHeight),
+      alignment: Alignment.centerLeft,
+      padding: isIncomingOnly
+          ? const EdgeInsets.symmetric(vertical: 8).copyWith(right: 4)
+          : null,
       child: Obx(() => isIncomingOnly
           ? Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 basicWidget(),
-                Align(
-                        child: startServiceWidget(),
-                        alignment: Alignment.centerLeft)
-                    .marginOnly(top: 2.0, left: 22.0),
+                if (_svcStopped.value)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: startServiceWidget(),
+                  ).marginOnly(top: 2.0, left: 22.0),
               ],
             )
           : basicWidget()),
-    ).paddingOnly(right: isIncomingOnly ? 8 : 0);
+    );
   }
 
   _buildConnStatusMsg() {
