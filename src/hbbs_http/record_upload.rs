@@ -1,6 +1,6 @@
 use crate::hbbs_http::create_http_client_with_url;
 use bytes::Bytes;
-use hbb_common::{bail, config::Config, lazy_static, log, ResultType};
+use hbb_common::{bail, lazy_static, log, ResultType};
 use reqwest::blocking::{Body, Client};
 use scrap::record::RecordState;
 use serde::Serialize;
@@ -26,10 +26,7 @@ pub fn is_enable() -> bool {
 
 pub fn run(rx: Receiver<RecordState>) {
     std::thread::spawn(move || {
-        let api_server = crate::get_api_server(
-            Config::get_option("api-server"),
-            Config::get_option("custom-rendezvous-server"),
-        );
+        let api_server = crate::common::effective_api_server();
         // This URL is used for TLS connectivity testing and fallback detection.
         let login_option_url = format!("{}/api/login-options", &api_server);
         let client = create_http_client_with_url(&login_option_url);
@@ -45,7 +42,15 @@ pub fn run(rx: Receiver<RecordState>) {
         loop {
             if let Err(e) = match rx.recv() {
                 Ok(state) => match state {
-                    RecordState::NewFile(filepath) => uploader.handle_new_file(filepath),
+                    RecordState::NewFile(filepath) => {
+                        let latest_api = crate::common::effective_api_server();
+                        if !latest_api.is_empty() && latest_api != uploader.api_server {
+                            let probe_url = format!("{}/api/login-options", &latest_api);
+                            uploader.client = create_http_client_with_url(&probe_url);
+                            uploader.api_server = latest_api;
+                        }
+                        uploader.handle_new_file(filepath)
+                    }
                     RecordState::NewFrame => {
                         if uploader.running {
                             uploader.handle_frame(false)

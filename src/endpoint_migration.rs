@@ -47,6 +47,7 @@ const ROLLBACK_WINDOW_SECS: u64 = 300;
 const ROLLBACK_EPOCH_COOLDOWN_SECS: u64 = 1800;
 const LAN_PROBE_COOLDOWN_SECS: u64 = 60;
 const ANCHOR_PROBE_COOLDOWN_SECS: u64 = 120;
+const MAX_MIGRATION_HTTP_BODY_BYTES: u64 = 64 * 1024;
 
 fn default_true() -> bool {
     true
@@ -503,6 +504,24 @@ fn generate_hex_nonce() -> String {
     hex::encode(bytes)
 }
 
+fn read_response_json_capped<T: serde::de::DeserializeOwned>(
+    resp: reqwest::blocking::Response,
+    max_bytes: u64,
+) -> Result<T, String> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    resp.take(max_bytes + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading HTTP response body: {}", e))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            "HTTP response body exceeded {} bytes limit",
+            max_bytes
+        ));
+    }
+    serde_json::from_slice(&buf).map_err(|e| format!("Invalid JSON response: {}", e))
+}
+
 /// Synchronously probes `<new_api>/api/migration/ping?nonce=<hex>` and verifies the
 /// target server holds the identical Ed25519 private key.
 fn probe_target_server_blocking(
@@ -527,12 +546,13 @@ fn probe_target_server_blocking(
             format!("Target ping returned HTTP {}", status.as_u16()),
         ));
     }
-    let body: MigrationPingResponse = resp.json().map_err(|e| {
-        (
-            "PROBE_BAD_JSON",
-            format!("Malformed ping JSON from {}: {}", base, e),
-        )
-    })?;
+    let body: MigrationPingResponse =
+        read_response_json_capped(resp, MAX_MIGRATION_HTTP_BODY_BYTES).map_err(|e| {
+            (
+                "PROBE_BAD_JSON",
+                format!("Malformed ping JSON from {}: {}", base, e),
+            )
+        })?;
     if !body.ok || body.nonce != nonce {
         return Err((
             "PROBE_NONCE_MISMATCH",
@@ -834,7 +854,30 @@ fn compute_subnet_broadcast(addr: Ipv4Addr, prefix_len: u8) -> Ipv4Addr {
     Ipv4Addr::from(ip | !mask)
 }
 
-fn discover_lan_ticket_blocking() -> Option<SignedEndpointMigration> {
+fn is_acceptable_lan_offer(
+    offer: &LanOfferPacket,
+    expected_nonce: &str,
+    expected_pk: &PublicKey,
+    min_epoch: u64,
+    blocked_epochs: &std::collections::HashSet<u64>,
+) -> bool {
+    if offer.kind != "landserver_migration_offer" {
+        return false;
+    }
+    if !offer.nonce.is_empty() && offer.nonce != expected_nonce {
+        return false;
+    }
+    match verify_signed_ticket(&offer.ticket, expected_pk, true) {
+        Ok(payload) => payload.epoch > min_epoch && !blocked_epochs.contains(&payload.epoch),
+        Err(_) => false,
+    }
+}
+
+fn discover_lan_ticket_blocking(
+    expected_pk: PublicKey,
+    min_epoch: u64,
+    blocked_epochs: std::collections::HashSet<u64>,
+) -> Option<SignedEndpointMigration> {
     let port = lan_discovery_port();
     let nonce = generate_hex_nonce();
     let query = serde_json::json!({
@@ -878,15 +921,21 @@ fn discover_lan_ticket_blocking() -> Option<SignedEndpointMigration> {
         return None;
     }
 
+    // Verify Ed25519 signature, expiry, and epoch monotonicity inside the receive loop so
+    // rogue/stale LAN replies cannot burn our discovery cooldown or mask the real server.
     let deadline = Instant::now() + Duration::from_millis(1500);
     let mut buf = [0u8; 4096];
     while Instant::now() < deadline {
         for sock in &sockets {
             if let Ok((len, _peer)) = sock.recv_from(&mut buf) {
                 if let Ok(offer) = serde_json::from_slice::<LanOfferPacket>(&buf[..len]) {
-                    if offer.kind == "landserver_migration_offer"
-                        && (offer.nonce.is_empty() || offer.nonce == nonce)
-                    {
+                    if is_acceptable_lan_offer(
+                        &offer,
+                        &nonce,
+                        &expected_pk,
+                        min_epoch,
+                        &blocked_epochs,
+                    ) {
                         return Some(offer.ticket);
                     }
                 }
@@ -907,7 +956,7 @@ fn fetch_anchor_ticket_blocking(anchor_url: &str) -> Option<SignedEndpointMigrat
     if !resp.status().is_success() {
         return None;
     }
-    resp.json::<SignedEndpointMigration>().ok()
+    read_response_json_capped::<SignedEndpointMigration>(resp, MAX_MIGRATION_HTTP_BODY_BYTES).ok()
 }
 
 /// Called after every heartbeat attempt in `hbbs_http::sync`.
@@ -1022,10 +1071,27 @@ pub async fn on_heartbeat_outcome(succeeded: bool) {
             due
         };
         if should_probe_lan {
-            if let Ok(Some(ticket)) = tokio::task::spawn_blocking(discover_lan_ticket_blocking).await
-            {
-                if try_apply_signed_ticket(ticket, "lan_broadcast", None).await {
-                    return;
+            if let Some((_pk_b64, expected_pk)) = resolve_trusted_server_pubkey() {
+                let (min_epoch, blocked_epochs) = {
+                    let mut st = RUNTIME_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                    st.rolled_back_epochs
+                        .retain(|_, ts| ts.elapsed().as_secs() < ROLLBACK_EPOCH_COOLDOWN_SECS);
+                    (
+                        st.applied_epoch.max(built_migration_epoch()),
+                        st.rolled_back_epochs
+                            .keys()
+                            .copied()
+                            .collect::<std::collections::HashSet<u64>>(),
+                    )
+                };
+                if let Ok(Some(ticket)) = tokio::task::spawn_blocking(move || {
+                    discover_lan_ticket_blocking(expected_pk, min_epoch, blocked_epochs)
+                })
+                .await
+                {
+                    if try_apply_signed_ticket(ticket, "lan_broadcast", None).await {
+                        return;
+                    }
                 }
             }
         }
@@ -1281,6 +1347,63 @@ mod tests {
         assert!(!is_epoch_in_rollback_cooldown(&mut st, 3));
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn lan_offer_filter_rejects_forged_stale_and_cooled_down_offers() {
+        let (pk, sk) = sign::gen_keypair();
+        let (_other_pk, other_sk) = sign::gen_keypair();
+        let future = (chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339();
+        let payload = EndpointMigrationPayload {
+            schema_version: 1,
+            epoch: 3,
+            new_host: "10.157.89.200".to_string(),
+            new_api: "http://10.157.89.200:21114".to_string(),
+            new_relay: String::new(),
+            issued_at: chrono::Utc::now().to_rfc3339(),
+            expires_at: future,
+        };
+        let valid_offer = LanOfferPacket {
+            kind: "landserver_migration_offer".to_string(),
+            nonce: "abcd1234abcd1234".to_string(),
+            ticket: sign_ticket(&payload, &sk),
+        };
+        let forged_offer = LanOfferPacket {
+            kind: "landserver_migration_offer".to_string(),
+            nonce: "abcd1234abcd1234".to_string(),
+            ticket: sign_ticket(&payload, &other_sk),
+        };
+        let empty_blocked = std::collections::HashSet::new();
+        assert!(!is_acceptable_lan_offer(
+            &forged_offer,
+            "abcd1234abcd1234",
+            &pk,
+            0,
+            &empty_blocked
+        ));
+        assert!(is_acceptable_lan_offer(
+            &valid_offer,
+            "abcd1234abcd1234",
+            &pk,
+            2,
+            &empty_blocked
+        ));
+        assert!(!is_acceptable_lan_offer(
+            &valid_offer,
+            "abcd1234abcd1234",
+            &pk,
+            3,
+            &empty_blocked
+        ));
+        let mut blocked = std::collections::HashSet::new();
+        blocked.insert(3);
+        assert!(!is_acceptable_lan_offer(
+            &valid_offer,
+            "abcd1234abcd1234",
+            &pk,
+            0,
+            &blocked
+        ));
     }
 }
 

@@ -173,10 +173,7 @@ pub(crate) fn save_state_to_path(path: &Path, state: &PrivateUpdateState) -> Res
 }
 
 fn resolve_api_base_url() -> Option<String> {
-    let base = crate::common::get_api_server(
-        Config::get_option("api-server"),
-        Config::get_option("custom-rendezvous-server"),
-    );
+    let base = crate::common::effective_api_server();
     let trimmed = base.trim().trim_end_matches('/');
     if trimmed.is_empty() || crate::is_public(trimmed) {
         return None;

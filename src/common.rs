@@ -1463,8 +1463,30 @@ fn tcp_proxy_log_target(url: &str) -> String {
         .unwrap_or_else(|| "<invalid-url>".to_owned())
 }
 
+/// Resolves the effective API server base URL across both service and desktop UI
+/// processes (on Windows installed service mode, UI reads live migrated endpoints
+/// synced from the background service via IPC `OPTIONS`).
+pub fn effective_api_server() -> String {
+    if crate::ui_interface::option_synced() {
+        let synced = ui_get_api_server();
+        if !synced.trim().is_empty() {
+            return synced;
+        }
+    }
+    get_api_server(
+        Config::get_option("api-server"),
+        Config::get_option("custom-rendezvous-server"),
+    )
+}
+
 #[inline]
 fn get_tcp_proxy_addr() -> String {
+    if crate::ui_interface::option_synced() {
+        let custom = get_option("custom-rendezvous-server");
+        if !custom.trim().is_empty() {
+            return check_port(custom, RENDEZVOUS_PORT);
+        }
+    }
     check_port(Config::get_rendezvous_server(), RENDEZVOUS_PORT)
 }
 
