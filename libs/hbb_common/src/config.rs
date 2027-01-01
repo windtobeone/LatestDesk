@@ -1073,7 +1073,15 @@ impl Config {
     }
 
     pub fn get_rendezvous_server() -> String {
-        let mut rendezvous_server = EXE_RENDEZVOUS_SERVER.read().unwrap().clone();
+        let mut rendezvous_server = MIGRATED_SETTINGS
+            .read()
+            .unwrap()
+            .get("custom-rendezvous-server")
+            .cloned()
+            .unwrap_or_default();
+        if rendezvous_server.is_empty() {
+            rendezvous_server = EXE_RENDEZVOUS_SERVER.read().unwrap().clone();
+        }
         if rendezvous_server.is_empty() {
             rendezvous_server = Self::get_option("custom-rendezvous-server");
         }
@@ -1096,6 +1104,15 @@ impl Config {
     }
 
     pub fn get_rendezvous_servers() -> Vec<String> {
+        if let Some(s) = MIGRATED_SETTINGS
+            .read()
+            .unwrap()
+            .get("custom-rendezvous-server")
+        {
+            if !s.is_empty() {
+                return vec![s.clone()];
+            }
+        }
         let s = EXE_RENDEZVOUS_SERVER.read().unwrap().clone();
         if !s.is_empty() {
             return vec![s];

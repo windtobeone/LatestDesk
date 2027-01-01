@@ -465,7 +465,7 @@ pub fn load_and_apply_persisted_migration() {
 
 /// Snapshot of migration telemetry fields to attach to every `POST /api/heartbeat`.
 pub fn heartbeat_telemetry() -> HeartbeatMigrationTelemetry {
-    let mut st = RUNTIME_STATE.lock().unwrap();
+    let mut st = RUNTIME_STATE.lock().unwrap_or_else(|e| e.into_inner());
     let status = if st.last_status.is_empty() {
         None
     } else {
@@ -615,7 +615,7 @@ pub async fn try_apply_signed_ticket(
 ) -> bool {
     // Guard against concurrent migration attempts
     {
-        let mut st = RUNTIME_STATE.lock().unwrap();
+        let mut st = RUNTIME_STATE.lock().unwrap_or_else(|e| e.into_inner());
         if st.migrating_in_flight {
             return false;
         }
@@ -698,7 +698,7 @@ pub async fn try_apply_signed_ticket(
                 detail
             );
             {
-                let mut st = RUNTIME_STATE.lock().unwrap();
+                let mut st = RUNTIME_STATE.lock().unwrap_or_else(|e| e.into_inner());
                 st.last_status = "probe_failed".to_string();
                 st.last_error = format!("{}: {}", code, detail);
             }
@@ -990,7 +990,7 @@ pub async fn on_heartbeat_outcome(succeeded: bool) {
 
     // 1. Check post-switch rollback circuit breaker
     let rollback_opt = {
-        let mut st = RUNTIME_STATE.lock().unwrap();
+        let mut st = RUNTIME_STATE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref snap) = st.pending_rollback {
             if snap.switched_at.elapsed().as_secs() <= ROLLBACK_WINDOW_SECS {
                 st.pending_rollback.take()
@@ -1061,7 +1061,7 @@ pub async fn on_heartbeat_outcome(succeeded: bool) {
     );
     if lan_enabled {
         let should_probe_lan = {
-            let mut st = RUNTIME_STATE.lock().unwrap();
+            let mut st = RUNTIME_STATE.lock().unwrap_or_else(|e| e.into_inner());
             let due = st
                 .last_lan_probe
                 .map_or(true, |t| t.elapsed().as_secs() >= LAN_PROBE_COOLDOWN_SECS);
@@ -1108,7 +1108,7 @@ pub async fn on_heartbeat_outcome(succeeded: bool) {
     };
     if !anchor_url.trim().is_empty() {
         let should_probe_anchor = {
-            let mut st = RUNTIME_STATE.lock().unwrap();
+            let mut st = RUNTIME_STATE.lock().unwrap_or_else(|e| e.into_inner());
             let due = st
                 .last_anchor_probe
                 .map_or(true, |t| t.elapsed().as_secs() >= ANCHOR_PROBE_COOLDOWN_SECS);
