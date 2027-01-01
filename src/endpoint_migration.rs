@@ -522,6 +522,33 @@ fn read_response_json_capped<T: serde::de::DeserializeOwned>(
     serde_json::from_slice(&buf).map_err(|e| format!("Invalid JSON response: {}", e))
 }
 
+fn is_tls_cert_error_message(msg: &str) -> bool {
+    let low = msg.to_ascii_lowercase();
+    low.contains("certificate")
+        || low.contains("unknownissuer")
+        || low.contains("unknown issuer")
+        || low.contains("self-signed")
+        || low.contains("self signed")
+        || low.contains("invalid peer")
+        || low.contains("webpki")
+        || low.contains("tls handshake")
+        || low.contains("ssl")
+}
+
+fn format_reqwest_error_chain(err: &reqwest::Error) -> String {
+    use std::error::Error as _;
+    let mut parts = vec![err.to_string()];
+    let mut src = err.source();
+    while let Some(cur) = src {
+        let s = cur.to_string();
+        if !s.is_empty() && parts.last().map(|p| p != &s).unwrap_or(true) {
+            parts.push(s);
+        }
+        src = cur.source();
+    }
+    parts.join(": ")
+}
+
 /// Synchronously probes `<new_api>/api/migration/ping?nonce=<hex>` and verifies the
 /// target server holds the identical Ed25519 private key.
 fn probe_target_server_blocking(
@@ -534,10 +561,18 @@ fn probe_target_server_blocking(
     let url = format!("{}/api/migration/ping?nonce={}", base, nonce);
     let client = create_http_client_with_url_no_redirect(&url, Duration::from_secs(10));
     let resp = client.get(&url).send().map_err(|e| {
-        (
-            "PROBE_UNREACHABLE",
-            format!("Failed to reach {}: {}", base, e),
-        )
+        let detail = format_reqwest_error_chain(&e);
+        if is_tls_cert_error_message(&detail) {
+            (
+                "PROBE_TLS_ERROR",
+                format!("TLS certificate error reaching {}: {}", base, detail),
+            )
+        } else {
+            (
+                "PROBE_UNREACHABLE",
+                format!("Failed to reach {}: {}", base, detail),
+            )
+        }
     })?;
     let status = resp.status();
     if !status.is_success() {
@@ -1404,6 +1439,13 @@ mod tests {
             0,
             &blocked
         ));
+    }
+
+    #[test]
+    fn tls_cert_error_classifier_distinguishes_cert_failures() {
+        assert!(is_tls_cert_error_message("invalid peer certificate: UnknownIssuer"));
+        assert!(is_tls_cert_error_message("error sending request: self-signed certificate"));
+        assert!(!is_tls_cert_error_message("tcp connect error: connection refused"));
     }
 }
 
