@@ -283,14 +283,33 @@ async fn start_hbbs_sync_async() {
                     v["migration_error"] = json!(err_s);
                 }
                 let old_api_base = url.trim_end_matches("/api/heartbeat").to_string();
-                let response = crate::post_request(url, v.to_string(), "").await;
-                if let Err(err) = &response {
-                    hbb_common::throttled_log!(API_LOG_INTERVAL, warn, "Heartbeat failed: {err:?}");
-                    crate::endpoint_migration::on_heartbeat_outcome(false).await;
-                }
-                if let Ok(s) = response {
-                    crate::endpoint_migration::on_heartbeat_outcome(true).await;
-                    if let Ok(mut rsp) = serde_json::from_str::<HashMap::<&str, Value>>(&s) {
+                let response = crate::post_request_with_status(url, v.to_string(), "").await;
+                let parsed_rsp = match response {
+                    Err(err) => {
+                        hbb_common::throttled_log!(
+                            API_LOG_INTERVAL,
+                            warn,
+                            "Heartbeat failed: {err:?}"
+                        );
+                        crate::endpoint_migration::on_heartbeat_outcome(false).await;
+                        None
+                    }
+                    Ok((status, s)) => {
+                        let parsed = parse_heartbeat_json_response(status, &s);
+                        if parsed.is_some() {
+                            crate::endpoint_migration::on_heartbeat_outcome(true).await;
+                        } else {
+                            hbb_common::throttled_log!(
+                                API_LOG_INTERVAL,
+                                warn,
+                                "Heartbeat returned non-2xx or invalid JSON (HTTP {status})"
+                            );
+                            crate::endpoint_migration::on_heartbeat_outcome(false).await;
+                        }
+                        parsed
+                    }
+                };
+                if let Some(mut rsp) = parsed_rsp {
                         if let Some(mig_val) = rsp.remove("endpoint_migration") {
                             if let Ok(ticket) = serde_json::from_value::<
                                 crate::endpoint_migration::SignedEndpointMigration,
@@ -355,11 +374,17 @@ async fn start_hbbs_sync_async() {
                                 );
                             }
                         }
-                    }
                 }
             }
         }
     }
+}
+
+fn parse_heartbeat_json_response(status: u16, body: &str) -> Option<HashMap<String, Value>> {
+    if !(200..300).contains(&status) {
+        return None;
+    }
+    serde_json::from_str::<HashMap<String, Value>>(body).ok()
 }
 
 fn heartbeat_url() -> String {
@@ -732,5 +757,14 @@ mod strategy_tests {
             filter_config_options(&mut options);
             assert_eq!(options, expected);
         }
+    }
+
+    #[test]
+    fn heartbeat_response_rejects_reverse_proxy_5xx_and_non_json() {
+        assert!(super::parse_heartbeat_json_response(200, r#"{"sysinfo":false,"disconnect":[]}"#).is_some());
+        assert!(super::parse_heartbeat_json_response(502, "<html>502 Bad Gateway</html>").is_none());
+        assert!(super::parse_heartbeat_json_response(503, r#"{"error":"unavailable"}"#).is_none());
+        assert!(super::parse_heartbeat_json_response(404, r#"{"error":"not found"}"#).is_none());
+        assert!(super::parse_heartbeat_json_response(200, "<html>not json</html>").is_none());
     }
 }

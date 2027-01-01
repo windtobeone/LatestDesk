@@ -44,8 +44,13 @@ const STATE_FILENAME: &str = "endpoint_migration.json";
 const DEFAULT_LAN_DISCOVERY_PORT: u16 = 21120;
 const OUTAGE_TRIGGER_FAILS: u64 = 10;
 const ROLLBACK_WINDOW_SECS: u64 = 300;
+const ROLLBACK_EPOCH_COOLDOWN_SECS: u64 = 1800;
 const LAN_PROBE_COOLDOWN_SECS: u64 = 60;
 const ANCHOR_PROBE_COOLDOWN_SECS: u64 = 120;
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EndpointMigrationPayload {
@@ -70,6 +75,14 @@ struct PersistedMigrationRecord {
     source: String,
     migrated_from: String,
     applied_at: String,
+    /// `false` right after switching until the new server answers a valid 2xx JSON
+    /// heartbeat. Defaults to `true` for backward compatibility with older records.
+    #[serde(default = "default_true")]
+    confirmed: bool,
+    /// Single-level backup of the prior persisted record (if any) so rollback can
+    /// restore disk state cleanly even across a mid-window crash or reboot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prev_record: Option<Box<PersistedMigrationRecord>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -96,6 +109,11 @@ struct LanOfferPacket {
 struct RollbackSnapshot {
     switched_at: Instant,
     prev_migrated: std::collections::HashMap<String, String>,
+    prev_epoch: u64,
+    prev_source: String,
+    prev_migrated_from: String,
+    prev_file_bytes: Option<Vec<u8>>,
+    prev_record: Option<PersistedMigrationRecord>,
     attempted_epoch: u64,
     target_host: String,
     target_api: String,
@@ -109,6 +127,7 @@ struct RuntimeMigrationState {
     last_status: String,
     last_error: String,
     pending_rollback: Option<RollbackSnapshot>,
+    rolled_back_epochs: std::collections::HashMap<u64, Instant>,
     last_lan_probe: Option<Instant>,
     last_anchor_probe: Option<Instant>,
     migrating_in_flight: bool,
@@ -256,19 +275,73 @@ pub(crate) fn verify_ping_signature(
     Ok(())
 }
 
-fn save_persisted_record(path: &Path, rec: &PersistedMigrationRecord) -> std::io::Result<()> {
+fn write_atomic_bytes(path: &Path, data: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
     let tmp = path.with_extension("json.tmp");
-    let data = serde_json::to_string_pretty(rec)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     fs::write(&tmp, data)?;
     if let Err(e) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(path);
         fs::rename(&tmp, path).map_err(|_| e)?;
     }
     Ok(())
+}
+
+fn save_persisted_record(path: &Path, rec: &PersistedMigrationRecord) -> std::io::Result<()> {
+    let data = serde_json::to_string_pretty(rec)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    write_atomic_bytes(path, data.as_bytes())
+}
+
+fn mark_persisted_record_confirmed(path: &Path) {
+    let Ok(content) = fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(mut rec) = serde_json::from_str::<PersistedMigrationRecord>(&content) else {
+        return;
+    };
+    if rec.confirmed && rec.prev_record.is_none() {
+        return;
+    }
+    rec.confirmed = true;
+    rec.prev_record = None;
+    if let Err(e) = save_persisted_record(path, &rec) {
+        log::warn!("Failed to mark endpoint_migration.json confirmed: {}", e);
+    }
+}
+
+fn restore_persisted_record_on_rollback(path: &Path, snap: &RollbackSnapshot) {
+    if let Some(ref raw_bytes) = snap.prev_file_bytes {
+        if let Err(e) = write_atomic_bytes(path, raw_bytes) {
+            log::error!("Failed to restore previous endpoint_migration.json on rollback: {}", e);
+            let _ = fs::remove_file(path);
+        }
+    } else if let Some(ref prev_rec) = snap.prev_record {
+        if let Err(e) = save_persisted_record(path, prev_rec) {
+            log::error!("Failed to write prev_record to endpoint_migration.json on rollback: {}", e);
+            let _ = fs::remove_file(path);
+        }
+    } else if path.exists() {
+        if let Err(e) = fs::remove_file(path) {
+            log::error!("Failed to remove unconfirmed endpoint_migration.json on rollback: {}", e);
+        }
+    }
+}
+
+fn is_epoch_in_rollback_cooldown(st: &mut RuntimeMigrationState, epoch: u64) -> bool {
+    st.rolled_back_epochs
+        .retain(|_, ts| ts.elapsed().as_secs() < ROLLBACK_EPOCH_COOLDOWN_SECS);
+    st.rolled_back_epochs.contains_key(&epoch)
+}
+
+fn record_rolled_back_epoch(st: &mut RuntimeMigrationState, epoch: u64) {
+    st.rolled_back_epochs
+        .retain(|_, ts| ts.elapsed().as_secs() < ROLLBACK_EPOCH_COOLDOWN_SECS);
+    if st.rolled_back_epochs.len() >= 32 {
+        st.rolled_back_epochs.clear();
+    }
+    st.rolled_back_epochs.insert(epoch, Instant::now());
 }
 
 /// Cold-start loader called immediately after `load_custom_client()`.
@@ -311,6 +384,64 @@ pub fn load_and_apply_persisted_migration() {
         return;
     }
 
+    // Re-arm rollback circuit breaker on cold start if the machine restarted before
+    // the newly migrated server ever confirmed a healthy heartbeat.
+    let pending_rollback = if !rec.confirmed {
+        let (prev_migrated, prev_epoch, prev_source, prev_from, prev_rec_opt) =
+            if let Some(prev_box) = rec.prev_record.clone() {
+                if let Ok(prev_p) = verify_signed_ticket(&prev_box.ticket, &pk, false) {
+                    let mut m = std::collections::HashMap::new();
+                    if !prev_p.new_host.trim().is_empty() {
+                        m.insert(
+                            "custom-rendezvous-server".to_owned(),
+                            prev_p.new_host.trim().to_owned(),
+                        );
+                    }
+                    if !prev_p.new_api.trim().is_empty() {
+                        m.insert("api-server".to_owned(), prev_p.new_api.trim().to_owned());
+                    }
+                    m.insert("relay-server".to_owned(), prev_p.new_relay.trim().to_owned());
+                    (
+                        m,
+                        prev_p.epoch,
+                        prev_box.source.clone(),
+                        prev_box.migrated_from.clone(),
+                        Some(*prev_box),
+                    )
+                } else {
+                    (
+                        std::collections::HashMap::new(),
+                        min_epoch,
+                        String::new(),
+                        String::new(),
+                        None,
+                    )
+                }
+            } else {
+                (
+                    std::collections::HashMap::new(),
+                    min_epoch,
+                    String::new(),
+                    String::new(),
+                    None,
+                )
+            };
+        Some(RollbackSnapshot {
+            switched_at: Instant::now(),
+            prev_migrated,
+            prev_epoch,
+            prev_source,
+            prev_migrated_from: prev_from,
+            prev_file_bytes: None,
+            prev_record: prev_rec_opt,
+            attempted_epoch: payload.epoch,
+            target_host: payload.new_host.clone(),
+            target_api: payload.new_api.clone(),
+        })
+    } else {
+        None
+    };
+
     Config::set_migrated_endpoints(
         payload.new_host.clone(),
         payload.new_api.clone(),
@@ -320,12 +451,14 @@ pub fn load_and_apply_persisted_migration() {
         st.applied_epoch = payload.epoch;
         st.source = rec.source;
         st.migrated_from = rec.migrated_from;
+        st.pending_rollback = pending_rollback;
     }
     log::info!(
-        "Loaded verified persisted endpoint migration epoch={} host={} api={}",
+        "Loaded verified persisted endpoint migration epoch={} host={} api={} confirmed={}",
         payload.epoch,
         payload.new_host,
-        payload.new_api
+        payload.new_api,
+        rec.confirmed
     );
 }
 
@@ -492,11 +625,21 @@ pub async fn try_apply_signed_ticket(
         }
     };
 
-    let current_epoch = {
-        let st = RUNTIME_STATE.lock().unwrap();
-        st.applied_epoch.max(built_migration_epoch())
+    let (current_epoch, in_cooldown) = {
+        let mut st = RUNTIME_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            st.applied_epoch.max(built_migration_epoch()),
+            is_epoch_in_rollback_cooldown(&mut st, payload.epoch),
+        )
     };
     if payload.epoch <= current_epoch {
+        return false;
+    }
+    if in_cooldown {
+        log::info!(
+            "Skipping endpoint migration epoch={} (recently rolled back; cooling down)",
+            payload.epoch
+        );
         return false;
     }
 
@@ -570,15 +713,35 @@ pub async fn try_apply_signed_ticket(
     }
 
     // Target server is verified alive and holds the exact same id_ed25519 key!
-    // Snapshot previous state for post-switch rollback protection.
+    // Snapshot previous in-memory & on-disk state for post-switch rollback protection.
+    let state_path = migration_state_path();
     let prev_migrated = Config::get_migrated_endpoints();
+    let prev_file_bytes = fs::read(&state_path).ok();
+    let prev_record = prev_file_bytes
+        .as_deref()
+        .and_then(|b| serde_json::from_slice::<PersistedMigrationRecord>(b).ok())
+        .map(|mut r| {
+            r.prev_record = None; // Keep single-level nesting
+            r.confirmed = true;
+            r
+        });
+    let (prev_epoch, prev_source, prev_migrated_from) = {
+        let st = RUNTIME_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            st.applied_epoch.max(built_migration_epoch()),
+            st.source.clone(),
+            st.migrated_from.clone(),
+        )
+    };
     let rec = PersistedMigrationRecord {
         ticket: ticket.clone(),
         source: source.to_string(),
         migrated_from: from_endpoint.clone(),
         applied_at: chrono::Utc::now().to_rfc3339(),
+        confirmed: false,
+        prev_record: prev_record.clone().map(Box::new),
     };
-    if let Err(e) = save_persisted_record(&migration_state_path(), &rec) {
+    if let Err(e) = save_persisted_record(&state_path, &rec) {
         log::error!("Failed to persist endpoint_migration.json: {}", e);
         return false;
     }
@@ -591,7 +754,7 @@ pub async fn try_apply_signed_ticket(
     );
     CONSECUTIVE_HB_FAILS.store(0, Ordering::SeqCst);
     {
-        let mut st = RUNTIME_STATE.lock().unwrap();
+        let mut st = RUNTIME_STATE.lock().unwrap_or_else(|e| e.into_inner());
         st.applied_epoch = payload.epoch;
         st.source = source.to_string();
         st.migrated_from = from_endpoint.clone();
@@ -600,6 +763,11 @@ pub async fn try_apply_signed_ticket(
         st.pending_rollback = Some(RollbackSnapshot {
             switched_at: Instant::now(),
             prev_migrated,
+            prev_epoch,
+            prev_source,
+            prev_migrated_from,
+            prev_file_bytes,
+            prev_record,
             attempted_epoch: payload.epoch,
             target_host: payload.new_host.clone(),
             target_api: payload.new_api.clone(),
@@ -749,11 +917,19 @@ fn fetch_anchor_ticket_blocking(anchor_url: &str) -> Option<SignedEndpointMigrat
 pub async fn on_heartbeat_outcome(succeeded: bool) {
     if succeeded {
         CONSECUTIVE_HB_FAILS.store(0, Ordering::SeqCst);
-        if let Ok(mut st) = RUNTIME_STATE.lock() {
+        let confirmed_now = {
+            let mut st = RUNTIME_STATE.lock().unwrap_or_else(|e| e.into_inner());
             if st.pending_rollback.is_some() {
                 log::info!("Post-migration heartbeat succeeded; migration confirmed.");
                 st.pending_rollback = None;
+                true
+            } else {
+                false
             }
+        };
+        if confirmed_now {
+            let path = migration_state_path();
+            let _ = tokio::task::spawn_blocking(move || mark_persisted_record_confirmed(&path)).await;
         }
         return;
     }
@@ -800,9 +976,21 @@ pub async fn on_heartbeat_outcome(succeeded: bool) {
                 .unwrap_or_default();
             Config::set_migrated_endpoints(h, a, r);
         }
+        // Clean up or restore endpoint_migration.json on disk so rebooting after rollback
+        // never re-applies the broken target server.
+        let path = migration_state_path();
+        let snap_for_disk = snap.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            restore_persisted_record_on_rollback(&path, &snap_for_disk);
+        })
+        .await;
         CONSECUTIVE_HB_FAILS.store(0, Ordering::SeqCst);
-        if let Ok(mut st) = RUNTIME_STATE.lock() {
-            st.applied_epoch = snap.attempted_epoch.saturating_sub(1);
+        {
+            let mut st = RUNTIME_STATE.lock().unwrap_or_else(|e| e.into_inner());
+            st.applied_epoch = snap.prev_epoch;
+            st.source = snap.prev_source;
+            st.migrated_from = snap.prev_migrated_from;
+            record_rolled_back_epoch(&mut st, snap.attempted_epoch);
             st.last_status = "rollback_triggered".to_string();
             st.last_error = format!(
                 "New target {} ({}) unreachable after switch",
@@ -1004,6 +1192,95 @@ mod tests {
             compute_subnet_broadcast(Ipv4Addr::new(10, 157, 89, 174), 16),
             Ipv4Addr::new(10, 157, 255, 255)
         );
+    }
+
+    #[test]
+    fn rollback_disk_cleanup_and_epoch_cooldown_prevent_brick_and_flap() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "rd_mig_rollback_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&tmp_dir);
+        let path = tmp_dir.join("endpoint_migration.json");
+
+        let (_pk, sk) = sign::gen_keypair();
+        let make_rec = |epoch: u64, host: &str, confirmed: bool| {
+            let payload = EndpointMigrationPayload {
+                schema_version: 1,
+                epoch,
+                new_host: host.to_string(),
+                new_api: format!("http://{}:21114", host),
+                new_relay: String::new(),
+                issued_at: chrono::Utc::now().to_rfc3339(),
+                expires_at: (chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339(),
+            };
+            PersistedMigrationRecord {
+                ticket: sign_ticket(&payload, &sk),
+                source: "heartbeat".to_string(),
+                migrated_from: "10.0.0.1".to_string(),
+                applied_at: chrono::Utc::now().to_rfc3339(),
+                confirmed,
+                prev_record: None,
+            }
+        };
+
+        // Case 1: No previous file -> rollback removes endpoint_migration.json completely
+        let rec1 = make_rec(1, "10.0.0.2", false);
+        save_persisted_record(&path, &rec1).unwrap();
+        assert!(path.exists());
+        let snap_empty = RollbackSnapshot {
+            switched_at: Instant::now(),
+            prev_migrated: std::collections::HashMap::new(),
+            prev_epoch: 0,
+            prev_source: String::new(),
+            prev_migrated_from: String::new(),
+            prev_file_bytes: None,
+            prev_record: None,
+            attempted_epoch: 1,
+            target_host: "10.0.0.2".to_string(),
+            target_api: "http://10.0.0.2:21114".to_string(),
+        };
+        restore_persisted_record_on_rollback(&path, &snap_empty);
+        assert!(!path.exists());
+
+        // Case 2: Previous confirmed record existed -> rollback restores previous bytes
+        let rec_old = make_rec(1, "10.0.0.2", true);
+        save_persisted_record(&path, &rec_old).unwrap();
+        let old_bytes = fs::read(&path).unwrap();
+        let rec_new = make_rec(2, "10.0.0.3", false);
+        save_persisted_record(&path, &rec_new).unwrap();
+        let snap_prev = RollbackSnapshot {
+            switched_at: Instant::now(),
+            prev_migrated: std::collections::HashMap::new(),
+            prev_epoch: 1,
+            prev_source: "heartbeat".to_string(),
+            prev_migrated_from: "10.0.0.1".to_string(),
+            prev_file_bytes: Some(old_bytes.clone()),
+            prev_record: Some(rec_old),
+            attempted_epoch: 2,
+            target_host: "10.0.0.3".to_string(),
+            target_api: "http://10.0.0.3:21114".to_string(),
+        };
+        restore_persisted_record_on_rollback(&path, &snap_prev);
+        assert_eq!(fs::read(&path).unwrap(), old_bytes);
+
+        // Case 3: Confirmation flips confirmed=true and strips prev_record
+        let mut rec_unconf = make_rec(3, "10.0.0.4", false);
+        rec_unconf.prev_record = Some(Box::new(make_rec(1, "10.0.0.2", true)));
+        save_persisted_record(&path, &rec_unconf).unwrap();
+        mark_persisted_record_confirmed(&path);
+        let reloaded: PersistedMigrationRecord =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(reloaded.confirmed);
+        assert!(reloaded.prev_record.is_none());
+
+        // Case 4: Rolled-back epoch cooldown blocks same epoch, allows newer epoch
+        let mut st = RuntimeMigrationState::default();
+        record_rolled_back_epoch(&mut st, 2);
+        assert!(is_epoch_in_rollback_cooldown(&mut st, 2));
+        assert!(!is_epoch_in_rollback_cooldown(&mut st, 3));
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }
 
