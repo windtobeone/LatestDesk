@@ -268,12 +268,49 @@ async fn start_hbbs_sync_async() {
                 }
                 let modified_at = LocalConfig::get_option("strategy_timestamp").parse::<i64>().unwrap_or(0);
                 v["modified_at"] = json!(modified_at);
+                let mig_telemetry = crate::endpoint_migration::heartbeat_telemetry();
+                v["migration_epoch"] = json!(mig_telemetry.migration_epoch);
+                if let Some(ref from_ep) = mig_telemetry.migrated_from {
+                    v["migrated_from"] = json!(from_ep);
+                }
+                if let Some(ref src) = mig_telemetry.migration_source {
+                    v["migration_source"] = json!(src);
+                }
+                if let Some(ref st) = mig_telemetry.migration_status {
+                    v["migration_status"] = json!(st);
+                }
+                if let Some(ref err_s) = mig_telemetry.migration_error {
+                    v["migration_error"] = json!(err_s);
+                }
+                let old_api_base = url.trim_end_matches("/api/heartbeat").to_string();
                 let response = crate::post_request(url, v.to_string(), "").await;
                 if let Err(err) = &response {
                     hbb_common::throttled_log!(API_LOG_INTERVAL, warn, "Heartbeat failed: {err:?}");
+                    crate::endpoint_migration::on_heartbeat_outcome(false).await;
                 }
                 if let Ok(s) = response {
+                    crate::endpoint_migration::on_heartbeat_outcome(true).await;
                     if let Ok(mut rsp) = serde_json::from_str::<HashMap::<&str, Value>>(&s) {
+                        if let Some(mig_val) = rsp.remove("endpoint_migration") {
+                            if let Ok(ticket) = serde_json::from_value::<
+                                crate::endpoint_migration::SignedEndpointMigration,
+                            >(mig_val)
+                            {
+                                if crate::endpoint_migration::try_apply_signed_ticket(
+                                    ticket,
+                                    "heartbeat",
+                                    Some(old_api_base),
+                                )
+                                .await
+                                {
+                                    // Reset upload/heartbeat timers so next tick immediately
+                                    // registers sysinfo & heartbeat on the new server.
+                                    last_sent = None;
+                                    info_uploaded = InfoUploaded::default();
+                                    continue;
+                                }
+                            }
+                        }
                         if rsp.remove("sysinfo").is_some() {
                             info_uploaded.uploaded = false;
                             config::Status::set("sysinfo_hash", "".to_owned());

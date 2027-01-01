@@ -74,6 +74,10 @@ lazy_static::lazy_static! {
     pub static ref NEW_STORED_PEER_CONFIG: Mutex<HashSet<String>> = Default::default();
     pub static ref DEFAULT_SETTINGS: RwLock<HashMap<String, String>> = Default::default();
     pub static ref OVERWRITE_SETTINGS: RwLock<HashMap<String, String>> = Default::default();
+    /// Highest-priority server endpoint overrides populated exclusively from
+    /// Ed25519-verified endpoint migration tickets (`custom-rendezvous-server`,
+    /// `api-server`, `relay-server`).
+    pub static ref MIGRATED_SETTINGS: RwLock<HashMap<String, String>> = Default::default();
     pub static ref DEFAULT_DISPLAY_SETTINGS: RwLock<HashMap<String, String>> = Default::default();
     pub static ref OVERWRITE_DISPLAY_SETTINGS: RwLock<HashMap<String, String>> = Default::default();
     pub static ref DEFAULT_LOCAL_SETTINGS: RwLock<HashMap<String, String>> = Default::default();
@@ -1382,7 +1386,38 @@ impl Config {
         let mut res = DEFAULT_SETTINGS.read().unwrap().clone();
         res.extend(CONFIG2.read().unwrap().options.clone());
         res.extend(OVERWRITE_SETTINGS.read().unwrap().clone());
+        for (k, v) in MIGRATED_SETTINGS.read().unwrap().iter() {
+            if v.is_empty() {
+                res.remove(k);
+            } else {
+                res.insert(k.clone(), v.clone());
+            }
+        }
         res
+    }
+
+    /// Applies Ed25519-verified endpoint migration targets into the highest-priority
+    /// in-memory override layer (only the 3 whitelisted server endpoint keys).
+    pub fn set_migrated_endpoints(host: String, api: String, relay: String) {
+        let mut w = MIGRATED_SETTINGS.write().unwrap();
+        w.clear();
+        if !host.trim().is_empty() {
+            w.insert("custom-rendezvous-server".to_owned(), host.trim().to_owned());
+        }
+        if !api.trim().is_empty() {
+            w.insert("api-server".to_owned(), api.trim().to_owned());
+        }
+        // Always record relay-server (even when empty) so an empty migrated relay
+        // cleanly overrides any old hardcoded relay in OVERWRITE_SETTINGS.
+        w.insert("relay-server".to_owned(), relay.trim().to_owned());
+    }
+
+    pub fn clear_migrated_endpoints() {
+        MIGRATED_SETTINGS.write().unwrap().clear();
+    }
+
+    pub fn get_migrated_endpoints() -> HashMap<String, String> {
+        MIGRATED_SETTINGS.read().unwrap().clone()
     }
 
     #[inline]
@@ -1415,6 +1450,9 @@ impl Config {
     }
 
     pub fn get_option(k: &str) -> String {
+        if let Some(v) = MIGRATED_SETTINGS.read().unwrap().get(k) {
+            return v.clone();
+        }
         get_or(
             &OVERWRITE_SETTINGS,
             &CONFIG2.read().unwrap().options,

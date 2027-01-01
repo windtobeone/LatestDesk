@@ -2523,6 +2523,8 @@ pub fn load_custom_client() {
     {
         if let Ok(data) = std::fs::read_to_string("./custom.txt") {
             read_custom_client(data.trim());
+            #[cfg(not(target_os = "ios"))]
+            crate::endpoint_migration::load_and_apply_persisted_migration();
             return;
         }
     }
@@ -2530,6 +2532,8 @@ pub fn load_custom_client() {
     if !COMPILE_TIME_CONFIG.trim().is_empty() && !COMPILE_TIME_CONFIG.contains("placeholder") {
         read_custom_client(COMPILE_TIME_CONFIG.trim());
     }
+    #[cfg(not(target_os = "ios"))]
+    crate::endpoint_migration::load_and_apply_persisted_migration();
 }
 
 fn read_custom_client_advanced_settings(

@@ -1,0 +1,953 @@
+//! Ed25519-verified Server Endpoint Migration Engine (Client Side).
+//!
+//! Supports zero-reinstall hot migration for both pure-IP intranet deployments
+//! and domain changes via three unified ticket sources:
+//! 1. Heartbeat push (`POST /api/heartbeat` -> `endpoint_migration`)
+//! 2. Same-VLAN LAN UDP signed broadcast discovery (on prolonged server outage)
+//! 3. Optional static fallback anchor URL (`migration-anchor-url`)
+//!
+//! Security guarantees:
+//! - Every ticket is verified with the pinned Ed25519 server public key
+//!   (`CUSTOM_CLIENT_SIGNING_PUBKEY` for custom clients; server `key` otherwise)
+//!   under a dedicated domain-separation prefix.
+//! - Before switching, the client performs a live nonce challenge probe
+//!   (`GET <new_api>/api/migration/ping?nonce=...`) proving the target IP is
+//!   reachable AND holds the exact same `id_ed25519` private key.
+//! - Persisted tickets (`endpoint_migration.json`) are re-verified on every cold
+//!   start before populating `Config::MIGRATED_SETTINGS` (above `OVERWRITE_SETTINGS`).
+//! - Includes a post-switch rollback circuit breaker if the new server immediately
+//!   fails consecutive heartbeats after switching.
+
+use crate::hbbs_http::create_http_client_with_url_no_redirect;
+use hbb_common::{
+    config::{self, Config},
+    log,
+    rand::Rng,
+    sodiumoxide::crypto::sign::{verify_detached, PublicKey, Signature},
+    tokio,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    net::{SocketAddr, UdpSocket},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+pub const MIGRATION_SIGN_DOMAIN: &[u8] = b"LandServer endpoint migration v1\n";
+pub const MIGRATION_PING_DOMAIN: &[u8] = b"LandServer endpoint migration ping v1\n";
+const STATE_FILENAME: &str = "endpoint_migration.json";
+const DEFAULT_LAN_DISCOVERY_PORT: u16 = 21120;
+const OUTAGE_TRIGGER_FAILS: u64 = 10;
+const ROLLBACK_WINDOW_SECS: u64 = 300;
+const LAN_PROBE_COOLDOWN_SECS: u64 = 60;
+const ANCHOR_PROBE_COOLDOWN_SECS: u64 = 120;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EndpointMigrationPayload {
+    pub schema_version: u32,
+    pub epoch: u64,
+    pub new_host: String,
+    pub new_api: String,
+    pub new_relay: String,
+    pub issued_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SignedEndpointMigration {
+    pub payload_json: String,
+    pub signature: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedMigrationRecord {
+    ticket: SignedEndpointMigration,
+    source: String,
+    migrated_from: String,
+    applied_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct MigrationPingResponse {
+    ok: bool,
+    nonce: String,
+    pubkey: String,
+    signature: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    server_time: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct LanOfferPacket {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    nonce: String,
+    ticket: SignedEndpointMigration,
+}
+
+#[derive(Debug, Clone)]
+struct RollbackSnapshot {
+    switched_at: Instant,
+    prev_migrated: std::collections::HashMap<String, String>,
+    attempted_epoch: u64,
+    target_host: String,
+    target_api: String,
+}
+
+#[derive(Debug, Default)]
+struct RuntimeMigrationState {
+    applied_epoch: u64,
+    source: String,
+    migrated_from: String,
+    last_status: String,
+    last_error: String,
+    pending_rollback: Option<RollbackSnapshot>,
+    last_lan_probe: Option<Instant>,
+    last_anchor_probe: Option<Instant>,
+    migrating_in_flight: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct HeartbeatMigrationTelemetry {
+    pub migration_epoch: u64,
+    pub migrated_from: Option<String>,
+    pub migration_source: Option<String>,
+    pub migration_status: Option<String>,
+    pub migration_error: Option<String>,
+}
+
+lazy_static::lazy_static! {
+    static ref RUNTIME_STATE: Mutex<RuntimeMigrationState> = Mutex::new(RuntimeMigrationState::default());
+}
+static CONSECUTIVE_HB_FAILS: AtomicU64 = AtomicU64::new(0);
+
+fn migration_state_path() -> PathBuf {
+    Config::path(STATE_FILENAME)
+}
+
+fn built_migration_epoch() -> u64 {
+    config::HARD_SETTINGS
+        .read()
+        .unwrap()
+        .get("migration-epoch")
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+fn resolve_trusted_server_pubkey() -> Option<(String, PublicKey)> {
+    // Custom clients strictly pin the compile-time server Ed25519 public key so
+    // local config edits can never redirect migration trust.
+    if crate::is_custom_client() {
+        let pk_b64 = crate::common::CUSTOM_CLIENT_SIGNING_PUBKEY.trim();
+        let pk = crate::common::get_rs_pk(pk_b64)?;
+        return Some((pk_b64.to_string(), pk));
+    }
+    // Generic/self-hosted clients fall back to the configured server `key` option.
+    let key_opt = Config::get_option("key");
+    let trimmed = key_opt.trim();
+    if !trimmed.is_empty() {
+        if let Some(pk) = crate::common::get_rs_pk(trimmed) {
+            return Some((trimmed.to_string(), pk));
+        }
+    }
+    let pk_b64 = crate::common::CUSTOM_CLIENT_SIGNING_PUBKEY.trim();
+    let pk = crate::common::get_rs_pk(pk_b64)?;
+    Some((pk_b64.to_string(), pk))
+}
+
+pub(crate) fn verify_signed_ticket(
+    ticket: &SignedEndpointMigration,
+    pk: &PublicKey,
+    enforce_expiry: bool,
+) -> Result<EndpointMigrationPayload, (&'static str, String)> {
+    let sig_bytes = crate::decode64(ticket.signature.trim())
+        .map_err(|_| ("SIG_INVALID", "Malformed migration signature base64".to_string()))?;
+    let sig = Signature::from_bytes(&sig_bytes)
+        .map_err(|_| ("SIG_INVALID", "Malformed Ed25519 signature length".to_string()))?;
+
+    let mut message = Vec::with_capacity(MIGRATION_SIGN_DOMAIN.len() + ticket.payload_json.len());
+    message.extend_from_slice(MIGRATION_SIGN_DOMAIN);
+    message.extend_from_slice(ticket.payload_json.as_bytes());
+    if !verify_detached(&sig, &message, pk) {
+        return Err((
+            "SIG_INVALID",
+            "Ed25519 signature verification failed for migration ticket".to_string(),
+        ));
+    }
+
+    let payload: EndpointMigrationPayload = serde_json::from_str(&ticket.payload_json)
+        .map_err(|e| ("PAYLOAD_INVALID", format!("Invalid migration JSON: {}", e)))?;
+
+    if payload.schema_version != 1 {
+        return Err((
+            "SCHEMA_UNSUPPORTED",
+            format!("Unsupported migration schema_version {}", payload.schema_version),
+        ));
+    }
+    if payload.epoch == 0 {
+        return Err(("EPOCH_INVALID", "Migration epoch must be > 0".to_string()));
+    }
+    if payload.new_host.trim().is_empty()
+        || payload.new_host.len() > 253
+        || payload
+            .new_host
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control() || b == b'/' || b == b'\\')
+    {
+        return Err(("HOST_INVALID", "Invalid migration new_host".to_string()));
+    }
+    let api_trimmed = payload.new_api.trim();
+    if !(api_trimmed.starts_with("http://") || api_trimmed.starts_with("https://"))
+        || url::Url::parse(api_trimmed).is_err()
+    {
+        return Err(("API_INVALID", "Invalid migration new_api URL".to_string()));
+    }
+
+    if enforce_expiry {
+        let expires = chrono::DateTime::parse_from_rfc3339(payload.expires_at.trim()).map_err(
+            |_| ("EXPIRY_INVALID", "Invalid expires_at timestamp".to_string()),
+        )?;
+        // Allow 5 minutes of minor clock skew
+        if chrono::Utc::now() > expires.with_timezone(&chrono::Utc) + chrono::Duration::minutes(5) {
+            return Err(("TICKET_EXPIRED", "Migration ticket has expired".to_string()));
+        }
+    }
+
+    Ok(payload)
+}
+
+pub(crate) fn verify_ping_signature(
+    nonce: &str,
+    pubkey_b64: &str,
+    signature_b64: &str,
+    expected_pk_b64: &str,
+    expected_pk: &PublicKey,
+) -> Result<(), (&'static str, String)> {
+    if pubkey_b64.trim() != expected_pk_b64.trim() {
+        return Err((
+            "KEY_MISMATCH",
+            "Target server public key does not match pinned server key".to_string(),
+        ));
+    }
+    let sig_bytes = crate::decode64(signature_b64.trim())
+        .map_err(|_| ("PING_SIG_INVALID", "Malformed ping signature base64".to_string()))?;
+    let sig = Signature::from_bytes(&sig_bytes)
+        .map_err(|_| ("PING_SIG_INVALID", "Malformed ping signature length".to_string()))?;
+    let mut message = Vec::with_capacity(
+        MIGRATION_PING_DOMAIN.len() + nonce.len() + 1 + pubkey_b64.len(),
+    );
+    message.extend_from_slice(MIGRATION_PING_DOMAIN);
+    message.extend_from_slice(nonce.as_bytes());
+    message.push(b'\n');
+    message.extend_from_slice(pubkey_b64.as_bytes());
+    if !verify_detached(&sig, &message, expected_pk) {
+        return Err((
+            "PING_SIG_INVALID",
+            "Target server failed Ed25519 challenge verification".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn save_persisted_record(path: &Path, rec: &PersistedMigrationRecord) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("json.tmp");
+    let data = serde_json::to_string_pretty(rec)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    fs::write(&tmp, data)?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(path);
+        fs::rename(&tmp, path).map_err(|_| e)?;
+    }
+    Ok(())
+}
+
+/// Cold-start loader called immediately after `load_custom_client()`.
+/// Re-verifies the persisted signed migration ticket against the pinned Ed25519
+/// public key before populating `Config::MIGRATED_SETTINGS`.
+pub fn load_and_apply_persisted_migration() {
+    let path = migration_state_path();
+    let Ok(content) = fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(rec) = serde_json::from_str::<PersistedMigrationRecord>(&content) else {
+        log::warn!("Ignoring malformed endpoint_migration.json");
+        return;
+    };
+    let Some((_pk_b64, pk)) = resolve_trusted_server_pubkey() else {
+        log::warn!("No trusted server public key available to verify persisted migration");
+        return;
+    };
+    // Persisted tickets are NOT rejected by expires_at: once legitimately migrated,
+    // the client must continue connecting to the new server indefinitely.
+    let payload = match verify_signed_ticket(&rec.ticket, &pk, false) {
+        Ok(p) => p,
+        Err((code, msg)) => {
+            log::warn!(
+                "Rejected persisted endpoint migration ticket ({}): {}",
+                code,
+                msg
+            );
+            return;
+        }
+    };
+
+    let min_epoch = built_migration_epoch();
+    if payload.epoch <= min_epoch {
+        log::info!(
+            "Skipping persisted migration epoch {} (binary already at built epoch {})",
+            payload.epoch,
+            min_epoch
+        );
+        return;
+    }
+
+    Config::set_migrated_endpoints(
+        payload.new_host.clone(),
+        payload.new_api.clone(),
+        payload.new_relay.clone(),
+    );
+    if let Ok(mut st) = RUNTIME_STATE.lock() {
+        st.applied_epoch = payload.epoch;
+        st.source = rec.source;
+        st.migrated_from = rec.migrated_from;
+    }
+    log::info!(
+        "Loaded verified persisted endpoint migration epoch={} host={} api={}",
+        payload.epoch,
+        payload.new_host,
+        payload.new_api
+    );
+}
+
+/// Snapshot of migration telemetry fields to attach to every `POST /api/heartbeat`.
+pub fn heartbeat_telemetry() -> HeartbeatMigrationTelemetry {
+    let mut st = RUNTIME_STATE.lock().unwrap();
+    let status = if st.last_status.is_empty() {
+        None
+    } else {
+        Some(st.last_status.clone())
+    };
+    let error = if st.last_error.is_empty() {
+        None
+    } else {
+        Some(st.last_error.clone())
+    };
+    // Clear one-shot transient status after capturing once so we don't spam errors forever
+    if st.last_status == "rollback_triggered" {
+        st.last_status.clear();
+        st.last_error.clear();
+    }
+    HeartbeatMigrationTelemetry {
+        migration_epoch: st.applied_epoch.max(built_migration_epoch()),
+        migrated_from: if st.migrated_from.is_empty() {
+            None
+        } else {
+            Some(st.migrated_from.clone())
+        },
+        migration_source: if st.source.is_empty() {
+            None
+        } else {
+            Some(st.source.clone())
+        },
+        migration_status: status,
+        migration_error: error,
+    }
+}
+
+fn generate_hex_nonce() -> String {
+    let mut bytes = [0u8; 16];
+    hbb_common::rand::thread_rng().fill(&mut bytes);
+    hex::encode(bytes)
+}
+
+/// Synchronously probes `<new_api>/api/migration/ping?nonce=<hex>` and verifies the
+/// target server holds the identical Ed25519 private key.
+fn probe_target_server_blocking(
+    new_api: &str,
+    expected_pk_b64: &str,
+    expected_pk: &PublicKey,
+) -> Result<(), (&'static str, String)> {
+    let nonce = generate_hex_nonce();
+    let base = new_api.trim().trim_end_matches('/');
+    let url = format!("{}/api/migration/ping?nonce={}", base, nonce);
+    let client = create_http_client_with_url_no_redirect(&url, Duration::from_secs(10));
+    let resp = client.get(&url).send().map_err(|e| {
+        (
+            "PROBE_UNREACHABLE",
+            format!("Failed to reach {}: {}", base, e),
+        )
+    })?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err((
+            "PROBE_HTTP_ERROR",
+            format!("Target ping returned HTTP {}", status.as_u16()),
+        ));
+    }
+    let body: MigrationPingResponse = resp.json().map_err(|e| {
+        (
+            "PROBE_BAD_JSON",
+            format!("Malformed ping JSON from {}: {}", base, e),
+        )
+    })?;
+    if !body.ok || body.nonce != nonce {
+        return Err((
+            "PROBE_NONCE_MISMATCH",
+            "Target ping response nonce mismatch".to_string(),
+        ));
+    }
+    verify_ping_signature(
+        &nonce,
+        &body.pubkey,
+        &body.signature,
+        expected_pk_b64,
+        expected_pk,
+    )
+}
+
+fn send_report_blocking(
+    api_base: &str,
+    id: &str,
+    uuid_b64: &str,
+    epoch: u64,
+    state: &str,
+    source: &str,
+    from_endpoint: &str,
+    target_host: &str,
+    target_api: &str,
+    error_code: &str,
+    error_detail: &str,
+) {
+    let trimmed = api_base.trim().trim_end_matches('/');
+    if trimmed.is_empty() || crate::is_public(trimmed) {
+        return;
+    }
+    let url = format!("{}/api/migration/report", trimmed);
+    let payload = serde_json::json!({
+        "id": id,
+        "uuid": uuid_b64,
+        "epoch": epoch,
+        "state": state,
+        "source": source,
+        "from_endpoint": from_endpoint,
+        "target_host": target_host,
+        "target_api": target_api,
+        "error_code": error_code,
+        "error_detail": error_detail,
+        "client_version": crate::VERSION,
+    });
+    let client = create_http_client_with_url_no_redirect(&url, Duration::from_secs(4));
+    let _ = client
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .body(payload.to_string())
+        .send();
+}
+
+/// Verifies, pre-flight probes, persists, and hot-applies a signed migration ticket.
+pub async fn try_apply_signed_ticket(
+    ticket: SignedEndpointMigration,
+    source: &'static str,
+    old_api_base: Option<String>,
+) -> bool {
+    // Guard against concurrent migration attempts
+    {
+        let mut st = RUNTIME_STATE.lock().unwrap();
+        if st.migrating_in_flight {
+            return false;
+        }
+        st.migrating_in_flight = true;
+    }
+
+    struct InFlightGuard;
+    impl Drop for InFlightGuard {
+        fn drop(&mut self) {
+            if let Ok(mut st) = RUNTIME_STATE.lock() {
+                st.migrating_in_flight = false;
+            }
+        }
+    }
+    let _guard = InFlightGuard;
+
+    let Some((pk_b64, pk)) = resolve_trusted_server_pubkey() else {
+        log::warn!("Cannot verify migration ticket: trusted server pubkey missing");
+        return false;
+    };
+
+    let payload = match verify_signed_ticket(&ticket, &pk, true) {
+        Ok(p) => p,
+        Err((code, msg)) => {
+            log::warn!("Rejected migration ticket ({}): {}", code, msg);
+            return false;
+        }
+    };
+
+    let current_epoch = {
+        let st = RUNTIME_STATE.lock().unwrap();
+        st.applied_epoch.max(built_migration_epoch())
+    };
+    if payload.epoch <= current_epoch {
+        return false;
+    }
+
+    // Current effective endpoints before switch
+    let old_host = crate::get_custom_rendezvous_server(Config::get_option("custom-rendezvous-server"));
+    let old_api = old_api_base.unwrap_or_else(|| {
+        crate::common::get_api_server(
+            Config::get_option("api-server"),
+            Config::get_option("custom-rendezvous-server"),
+        )
+    });
+    let from_endpoint = if !old_host.is_empty() {
+        old_host.clone()
+    } else {
+        old_api.clone()
+    };
+
+    // Pre-flight challenge probe against the target server (runs on blocking pool)
+    let probe_api = payload.new_api.clone();
+    let probe_pk_b64 = pk_b64.clone();
+    let probe_res = tokio::task::spawn_blocking(move || {
+        probe_target_server_blocking(&probe_api, &probe_pk_b64, &pk)
+    })
+    .await;
+
+    let peer_id = Config::get_id();
+    let peer_uuid = crate::encode64(hbb_common::get_uuid());
+
+    match probe_res {
+        Ok(Ok(())) => {}
+        Ok(Err((code, detail))) => {
+            log::warn!(
+                "Endpoint migration epoch={} pre-flight probe failed ({}): {}",
+                payload.epoch,
+                code,
+                detail
+            );
+            {
+                let mut st = RUNTIME_STATE.lock().unwrap();
+                st.last_status = "probe_failed".to_string();
+                st.last_error = format!("{}: {}", code, detail);
+            }
+            // Best-effort immediate failure report to old server
+            let old_api_rep = old_api.clone();
+            let target_host = payload.new_host.clone();
+            let target_api = payload.new_api.clone();
+            let code_s = code.to_string();
+            let detail_s = detail.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                send_report_blocking(
+                    &old_api_rep,
+                    &peer_id,
+                    &peer_uuid,
+                    payload.epoch,
+                    "probe_failed",
+                    source,
+                    &from_endpoint,
+                    &target_host,
+                    &target_api,
+                    &code_s,
+                    &detail_s,
+                );
+            })
+            .await;
+            return false;
+        }
+        Err(join_err) => {
+            log::warn!("Endpoint migration probe task error: {}", join_err);
+            return false;
+        }
+    }
+
+    // Target server is verified alive and holds the exact same id_ed25519 key!
+    // Snapshot previous state for post-switch rollback protection.
+    let prev_migrated = Config::get_migrated_endpoints();
+    let rec = PersistedMigrationRecord {
+        ticket: ticket.clone(),
+        source: source.to_string(),
+        migrated_from: from_endpoint.clone(),
+        applied_at: chrono::Utc::now().to_rfc3339(),
+    };
+    if let Err(e) = save_persisted_record(&migration_state_path(), &rec) {
+        log::error!("Failed to persist endpoint_migration.json: {}", e);
+        return false;
+    }
+
+    // Apply in-memory highest-priority override
+    Config::set_migrated_endpoints(
+        payload.new_host.clone(),
+        payload.new_api.clone(),
+        payload.new_relay.clone(),
+    );
+    CONSECUTIVE_HB_FAILS.store(0, Ordering::SeqCst);
+    {
+        let mut st = RUNTIME_STATE.lock().unwrap();
+        st.applied_epoch = payload.epoch;
+        st.source = source.to_string();
+        st.migrated_from = from_endpoint.clone();
+        st.last_status.clear();
+        st.last_error.clear();
+        st.pending_rollback = Some(RollbackSnapshot {
+            switched_at: Instant::now(),
+            prev_migrated,
+            attempted_epoch: payload.epoch,
+            target_host: payload.new_host.clone(),
+            target_api: payload.new_api.clone(),
+        });
+    }
+
+    log::info!(
+        "Endpoint migration applied (epoch={}, source={}, {} -> {} / {})",
+        payload.epoch,
+        source,
+        from_endpoint,
+        payload.new_host,
+        payload.new_api
+    );
+
+    // Best-effort switched receipt to old server (fire-and-forget blocking task)
+    if !old_api.is_empty() && old_api.trim_end_matches('/') != payload.new_api.trim_end_matches('/') {
+        let old_api_rep = old_api.clone();
+        let target_host = payload.new_host.clone();
+        let target_api = payload.new_api.clone();
+        let from_ep_rep = from_endpoint.clone();
+        tokio::task::spawn_blocking(move || {
+            send_report_blocking(
+                &old_api_rep,
+                &peer_id,
+                &peer_uuid,
+                payload.epoch,
+                "switched",
+                source,
+                &from_ep_rep,
+                &target_host,
+                &target_api,
+                "",
+                "",
+            );
+        });
+    }
+
+    // Hot-restart RendezvousMediator so UDP/TCP signaling reconnects to new_host immediately
+    #[cfg(not(target_os = "ios"))]
+    crate::RendezvousMediator::restart();
+
+    true
+}
+
+fn lan_discovery_port() -> u16 {
+    let opt = Config::get_option("migration-lan-discovery-port");
+    opt.trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|p| *p > 0)
+        .unwrap_or(DEFAULT_LAN_DISCOVERY_PORT)
+}
+
+fn discover_lan_ticket_blocking() -> Option<SignedEndpointMigration> {
+    let port = lan_discovery_port();
+    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+    let _ = sock.set_broadcast(true);
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(1500)));
+
+    let nonce = generate_hex_nonce();
+    let query = serde_json::json!({
+        "type": "landserver_migration_discover",
+        "nonce": nonce,
+    })
+    .to_string();
+
+    let bcast_addr = SocketAddr::from(([255, 255, 255, 255], port));
+    if sock.send_to(query.as_bytes(), bcast_addr).is_err() {
+        return None;
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    let mut buf = [0u8; 4096];
+    while Instant::now() < deadline {
+        match sock.recv_from(&mut buf) {
+            Ok((len, _peer)) => {
+                if let Ok(offer) = serde_json::from_slice::<LanOfferPacket>(&buf[..len]) {
+                    if offer.kind == "landserver_migration_offer"
+                        && (offer.nonce.is_empty() || offer.nonce == nonce)
+                    {
+                        return Some(offer.ticket);
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    None
+}
+
+fn fetch_anchor_ticket_blocking(anchor_url: &str) -> Option<SignedEndpointMigration> {
+    let trimmed = anchor_url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return None;
+    }
+    let client = create_http_client_with_url_no_redirect(trimmed, Duration::from_secs(10));
+    let resp = client.get(trimmed).send().ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    resp.json::<SignedEndpointMigration>().ok()
+}
+
+/// Called after every heartbeat attempt in `hbbs_http::sync`.
+/// - On success: confirms any pending migration (clears rollback snapshot) and resets outage counter.
+/// - On prolonged failure: triggers rollback circuit breaker (if just switched) or fallback
+///   disaster discovery (LAN UDP signed broadcast + optional static anchor URL).
+pub async fn on_heartbeat_outcome(succeeded: bool) {
+    if succeeded {
+        CONSECUTIVE_HB_FAILS.store(0, Ordering::SeqCst);
+        if let Ok(mut st) = RUNTIME_STATE.lock() {
+            if st.pending_rollback.is_some() {
+                log::info!("Post-migration heartbeat succeeded; migration confirmed.");
+                st.pending_rollback = None;
+            }
+        }
+        return;
+    }
+
+    let fails = CONSECUTIVE_HB_FAILS.fetch_add(1, Ordering::SeqCst) + 1;
+    if fails < OUTAGE_TRIGGER_FAILS {
+        return;
+    }
+
+    // 1. Check post-switch rollback circuit breaker
+    let rollback_opt = {
+        let mut st = RUNTIME_STATE.lock().unwrap();
+        if let Some(ref snap) = st.pending_rollback {
+            if snap.switched_at.elapsed().as_secs() <= ROLLBACK_WINDOW_SECS {
+                st.pending_rollback.take()
+            } else {
+                st.pending_rollback = None;
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    if let Some(snap) = rollback_opt {
+        log::warn!(
+            "Endpoint migration epoch={} failed {} consecutive heartbeats; rolling back to previous endpoint",
+            snap.attempted_epoch,
+            fails
+        );
+        if snap.prev_migrated.is_empty() {
+            Config::clear_migrated_endpoints();
+        } else {
+            let h = snap
+                .prev_migrated
+                .get("custom-rendezvous-server")
+                .cloned()
+                .unwrap_or_default();
+            let a = snap.prev_migrated.get("api-server").cloned().unwrap_or_default();
+            let r = snap
+                .prev_migrated
+                .get("relay-server")
+                .cloned()
+                .unwrap_or_default();
+            Config::set_migrated_endpoints(h, a, r);
+        }
+        CONSECUTIVE_HB_FAILS.store(0, Ordering::SeqCst);
+        if let Ok(mut st) = RUNTIME_STATE.lock() {
+            st.applied_epoch = snap.attempted_epoch.saturating_sub(1);
+            st.last_status = "rollback_triggered".to_string();
+            st.last_error = format!(
+                "New target {} ({}) unreachable after switch",
+                snap.target_host, snap.target_api
+            );
+        }
+        #[cfg(not(target_os = "ios"))]
+        crate::RendezvousMediator::restart();
+        return;
+    }
+
+    // 2. Disaster Discovery Channel A: Same-VLAN LAN UDP Signed Broadcast
+    let lan_enabled = !matches!(
+        Config::get_option("enable-lan-migration-discovery")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "n" | "no" | "false" | "0"
+    );
+    if lan_enabled {
+        let should_probe_lan = {
+            let mut st = RUNTIME_STATE.lock().unwrap();
+            let due = st
+                .last_lan_probe
+                .map_or(true, |t| t.elapsed().as_secs() >= LAN_PROBE_COOLDOWN_SECS);
+            if due {
+                st.last_lan_probe = Some(Instant::now());
+            }
+            due
+        };
+        if should_probe_lan {
+            if let Ok(Some(ticket)) = tokio::task::spawn_blocking(discover_lan_ticket_blocking).await
+            {
+                if try_apply_signed_ticket(ticket, "lan_broadcast", None).await {
+                    return;
+                }
+            }
+        }
+    }
+
+    // 3. Disaster Discovery Channel B: Optional Cross-VLAN Static Anchor URL
+    let anchor_url = {
+        let opt = Config::get_option("migration-anchor-url");
+        if !opt.trim().is_empty() {
+            opt
+        } else {
+            crate::common::get_builtin_option("migration-anchor-url")
+        }
+    };
+    if !anchor_url.trim().is_empty() {
+        let should_probe_anchor = {
+            let mut st = RUNTIME_STATE.lock().unwrap();
+            let due = st
+                .last_anchor_probe
+                .map_or(true, |t| t.elapsed().as_secs() >= ANCHOR_PROBE_COOLDOWN_SECS);
+            if due {
+                st.last_anchor_probe = Some(Instant::now());
+            }
+            due
+        };
+        if should_probe_anchor {
+            let url_owned = anchor_url.trim().to_string();
+            if let Ok(Some(ticket)) =
+                tokio::task::spawn_blocking(move || fetch_anchor_ticket_blocking(&url_owned)).await
+            {
+                let _ = try_apply_signed_ticket(ticket, "anchor_url", None).await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hbb_common::sodiumoxide::crypto::sign;
+
+    fn sign_ticket(payload: &EndpointMigrationPayload, sk: &sign::SecretKey) -> SignedEndpointMigration {
+        let payload_json = serde_json::to_string(payload).unwrap();
+        let mut msg = Vec::new();
+        msg.extend_from_slice(MIGRATION_SIGN_DOMAIN);
+        msg.extend_from_slice(payload_json.as_bytes());
+        let sig = sign::sign_detached(&msg, sk);
+        SignedEndpointMigration {
+            payload_json,
+            signature: crate::encode64(sig.as_ref()),
+        }
+    }
+
+    #[test]
+    fn verify_ticket_accepts_valid_and_rejects_tampered_or_expired() {
+        let (pk, sk) = sign::gen_keypair();
+        let (other_pk, _) = sign::gen_keypair();
+        let future = (chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339();
+        let past = (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339();
+
+        let payload = EndpointMigrationPayload {
+            schema_version: 1,
+            epoch: 2,
+            new_host: "10.157.89.200".to_string(),
+            new_api: "http://10.157.89.200:21114".to_string(),
+            new_relay: String::new(),
+            issued_at: chrono::Utc::now().to_rfc3339(),
+            expires_at: future,
+        };
+        let ticket = sign_ticket(&payload, &sk);
+        assert_eq!(verify_signed_ticket(&ticket, &pk, true).unwrap(), payload);
+        assert!(verify_signed_ticket(&ticket, &other_pk, true).is_err());
+
+        let mut tampered = ticket.clone();
+        tampered.payload_json = tampered.payload_json.replace("10.157.89.200", "10.157.89.250");
+        assert!(verify_signed_ticket(&tampered, &pk, true).is_err());
+
+        // Expired ticket rejected when live (enforce_expiry = true),
+        // accepted on cold start when already persisted (enforce_expiry = false).
+        let expired_payload = EndpointMigrationPayload {
+            expires_at: past,
+            ..payload
+        };
+        let expired_ticket = sign_ticket(&expired_payload, &sk);
+        assert_eq!(
+            verify_signed_ticket(&expired_ticket, &pk, true).unwrap_err().0,
+            "TICKET_EXPIRED"
+        );
+        assert!(verify_signed_ticket(&expired_ticket, &pk, false).is_ok());
+    }
+
+    #[test]
+    fn verify_ping_signature_checks_nonce_key_and_sig() {
+        let (pk, sk) = sign::gen_keypair();
+        let pk_b64 = crate::encode64(pk.as_ref());
+        let nonce = "abcdef0123456789abcdef0123456789";
+
+        let mut msg = Vec::new();
+        msg.extend_from_slice(MIGRATION_PING_DOMAIN);
+        msg.extend_from_slice(nonce.as_bytes());
+        msg.push(b'\n');
+        msg.extend_from_slice(pk_b64.as_bytes());
+        let sig = sign::sign_detached(&msg, &sk);
+        let sig_b64 = crate::encode64(sig.as_ref());
+
+        assert!(verify_ping_signature(nonce, &pk_b64, &sig_b64, &pk_b64, &pk).is_ok());
+        assert_eq!(
+            verify_ping_signature(nonce, "different_pk", &sig_b64, &pk_b64, &pk).unwrap_err().0,
+            "KEY_MISMATCH"
+        );
+        assert_eq!(
+            verify_ping_signature("0000000000000000", &pk_b64, &sig_b64, &pk_b64, &pk)
+                .unwrap_err()
+                .0,
+            "PING_SIG_INVALID"
+        );
+    }
+
+    #[test]
+    fn migrated_settings_override_overwrite_settings_including_empty_relay() {
+        Config::clear_migrated_endpoints();
+        {
+            let mut ow = config::OVERWRITE_SETTINGS.write().unwrap();
+            ow.insert("custom-rendezvous-server".to_owned(), "10.1.1.1".to_owned());
+            ow.insert("api-server".to_owned(), "http://10.1.1.1:21114".to_owned());
+            ow.insert("relay-server".to_owned(), "10.1.1.1".to_owned());
+        }
+
+        assert_eq!(Config::get_option("custom-rendezvous-server"), "10.1.1.1");
+        assert_eq!(Config::get_option("relay-server"), "10.1.1.1");
+
+        Config::set_migrated_endpoints(
+            "10.1.1.2".to_owned(),
+            "http://10.1.1.2:21114".to_owned(),
+            String::new(),
+        );
+        assert_eq!(Config::get_option("custom-rendezvous-server"), "10.1.1.2");
+        assert_eq!(Config::get_option("api-server"), "http://10.1.1.2:21114");
+        assert_eq!(Config::get_option("relay-server"), "");
+
+        // Cleanup global state so other tests stay isolated
+        Config::clear_migrated_endpoints();
+        {
+            let mut ow = config::OVERWRITE_SETTINGS.write().unwrap();
+            ow.remove("custom-rendezvous-server");
+            ow.remove("api-server");
+            ow.remove("relay-server");
+        }
+    }
+}
+
