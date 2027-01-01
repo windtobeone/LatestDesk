@@ -29,7 +29,7 @@ use hbb_common::{
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    net::{SocketAddr, UdpSocket},
+    net::{Ipv4Addr, SocketAddr, UdpSocket},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -654,12 +654,20 @@ fn lan_discovery_port() -> u16 {
         .unwrap_or(DEFAULT_LAN_DISCOVERY_PORT)
 }
 
+fn compute_subnet_broadcast(addr: Ipv4Addr, prefix_len: u8) -> Ipv4Addr {
+    let ip = u32::from(addr);
+    let mask = if prefix_len == 0 {
+        0u32
+    } else if prefix_len >= 32 {
+        u32::MAX
+    } else {
+        !0u32 << (32 - prefix_len)
+    };
+    Ipv4Addr::from(ip | !mask)
+}
+
 fn discover_lan_ticket_blocking() -> Option<SignedEndpointMigration> {
     let port = lan_discovery_port();
-    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
-    let _ = sock.set_broadcast(true);
-    let _ = sock.set_read_timeout(Some(Duration::from_millis(1500)));
-
     let nonce = generate_hex_nonce();
     let query = serde_json::json!({
         "type": "landserver_migration_discover",
@@ -667,16 +675,46 @@ fn discover_lan_ticket_blocking() -> Option<SignedEndpointMigration> {
     })
     .to_string();
 
-    let bcast_addr = SocketAddr::from(([255, 255, 255, 255], port));
-    if sock.send_to(query.as_bytes(), bcast_addr).is_err() {
+    // Bind one non-blocking UDP socket per non-loopback local IPv4 interface (plus 0.0.0.0
+    // fallback) so multi-NIC Windows hosts (physical LAN + VMware/Hyper-V virtual NICs)
+    // reach every attached VLAN/subnet reliably.
+    let mut targets: Vec<(Ipv4Addr, Vec<Ipv4Addr>)> = Vec::new();
+    #[cfg(not(target_os = "ios"))]
+    for iface in default_net::get_interfaces() {
+        for v4 in &iface.ipv4 {
+            if v4.addr.is_loopback() || v4.addr.is_unspecified() {
+                continue;
+            }
+            let sub_bcast = compute_subnet_broadcast(v4.addr, v4.prefix_len);
+            let mut dests = vec![Ipv4Addr::BROADCAST];
+            if sub_bcast != Ipv4Addr::BROADCAST && sub_bcast != v4.addr {
+                dests.push(sub_bcast);
+            }
+            targets.push((v4.addr, dests));
+        }
+    }
+    targets.push((Ipv4Addr::UNSPECIFIED, vec![Ipv4Addr::BROADCAST]));
+
+    let mut sockets = Vec::new();
+    for (bind_ip, dest_ips) in targets {
+        if let Ok(sock) = UdpSocket::bind(SocketAddr::from((bind_ip, 0))) {
+            if sock.set_broadcast(true).is_ok() && sock.set_nonblocking(true).is_ok() {
+                for dest in dest_ips {
+                    let _ = sock.send_to(query.as_bytes(), SocketAddr::from((dest, port)));
+                }
+                sockets.push(sock);
+            }
+        }
+    }
+    if sockets.is_empty() {
         return None;
     }
 
     let deadline = Instant::now() + Duration::from_millis(1500);
     let mut buf = [0u8; 4096];
     while Instant::now() < deadline {
-        match sock.recv_from(&mut buf) {
-            Ok((len, _peer)) => {
+        for sock in &sockets {
+            if let Ok((len, _peer)) = sock.recv_from(&mut buf) {
                 if let Ok(offer) = serde_json::from_slice::<LanOfferPacket>(&buf[..len]) {
                     if offer.kind == "landserver_migration_offer"
                         && (offer.nonce.is_empty() || offer.nonce == nonce)
@@ -685,8 +723,8 @@ fn discover_lan_ticket_blocking() -> Option<SignedEndpointMigration> {
                     }
                 }
             }
-            Err(_) => break,
         }
+        std::thread::sleep(Duration::from_millis(20));
     }
     None
 }
@@ -940,14 +978,32 @@ mod tests {
         assert_eq!(Config::get_option("api-server"), "http://10.1.1.2:21114");
         assert_eq!(Config::get_option("relay-server"), "");
 
-        // Cleanup global state so other tests stay isolated
-        Config::clear_migrated_endpoints();
+        // Verify strategy/settings saves never leak MIGRATED_SETTINGS into CONFIG2 (*2.toml),
+        // even when OVERWRITE_SETTINGS does not hold the key.
         {
             let mut ow = config::OVERWRITE_SETTINGS.write().unwrap();
             ow.remove("custom-rendezvous-server");
             ow.remove("api-server");
             ow.remove("relay-server");
         }
+        let snapshot = Config::get_options();
+        Config::set_options(snapshot);
+        Config::clear_migrated_endpoints();
+        assert_eq!(Config::get_option("custom-rendezvous-server"), "");
+        assert_eq!(Config::get_option("api-server"), "");
+        assert_eq!(Config::get_option("relay-server"), "");
+    }
+
+    #[test]
+    fn compute_subnet_broadcast_handles_common_prefixes() {
+        assert_eq!(
+            compute_subnet_broadcast(Ipv4Addr::new(192, 168, 201, 1), 24),
+            Ipv4Addr::new(192, 168, 201, 255)
+        );
+        assert_eq!(
+            compute_subnet_broadcast(Ipv4Addr::new(10, 157, 89, 174), 16),
+            Ipv4Addr::new(10, 157, 255, 255)
+        );
     }
 }
 
