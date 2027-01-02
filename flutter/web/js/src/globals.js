@@ -78,6 +78,7 @@ export function pushEvent(name, payload) {
 const EMPTY_RGBA = new Uint8Array(0);
 let nativeCanvasActive = false;
 let firstNativeFrameNotified = false;
+let hasPendingNativeFrame = false;
 let nativeVideoHost = null;
 let canvas2d = null;
 let ctx2d = null;
@@ -196,10 +197,29 @@ function notifyNativeFrameReadyIfNeeded() {
   }
 }
 
+function schedulePendingNativeFrameNotify() {
+  if (!hasPendingNativeFrame || !nativeCanvasActive) return;
+  hasPendingNativeFrame = false;
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => {
+      if (nativeCanvasActive) {
+        notifyNativeFrameReadyIfNeeded();
+      }
+    });
+  } else {
+    setTimeout(() => {
+      if (nativeCanvasActive) {
+        notifyNativeFrameReadyIfNeeded();
+      }
+    }, 0);
+  }
+}
+
 export function resetNativeVideoState() {
   lastWidth = 0;
   lastHeight = 0;
   firstNativeFrameNotified = false;
+  hasPendingNativeFrame = false;
   if (ctx2d && canvas2d && canvas2d.width > 0 && canvas2d.height > 0) {
     ctx2d.clearRect(0, 0, canvas2d.width, canvas2d.height);
   }
@@ -225,11 +245,13 @@ if (typeof window !== "undefined") {
     }
     nativeCanvasActive = true;
     firstNativeFrameNotified = false;
+    schedulePendingNativeFrameNotify();
   };
   window.setNativeCanvasActive = (active) => {
     nativeCanvasActive = Boolean(active);
     if (nativeCanvasActive) {
       firstNativeFrameNotified = false;
+      schedulePendingNativeFrameNotify();
     }
   };
 }
@@ -257,7 +279,14 @@ export function drawVideoFrame(videoFrame) {
   if (shouldUseNativeCanvasFastPath()) {
     showActiveCanvas("2d");
     ctx2d.drawImage(videoFrame, 0, 0, displayWidth, displayHeight);
-    notifyNativeFrameReadyIfNeeded();
+    if (nativeCanvasActive) {
+      hasPendingNativeFrame = false;
+      notifyNativeFrameReadyIfNeeded();
+    } else {
+      // Defer EMPTY_RGBA sentinel until WebNativeVideoCanvas mounts (after async handlePeerInfo completes)
+      // so waitForFirstImage & _webNativeInitialized never race ahead of peer_info display setup.
+      hasPendingNativeFrame = true;
+    }
     return;
   }
 
@@ -296,7 +325,12 @@ export function draw(frame) {
   if (shouldUseNativeCanvasFastPath()) {
     showActiveCanvas("gl");
     yuvCanvas.drawFrame(frame);
-    notifyNativeFrameReadyIfNeeded();
+    if (nativeCanvasActive) {
+      hasPendingNativeFrame = false;
+      notifyNativeFrameReadyIfNeeded();
+    } else {
+      hasPendingNativeFrame = true;
+    }
     return;
   }
 

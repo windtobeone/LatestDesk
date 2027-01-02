@@ -1139,17 +1139,6 @@ export default class Connection {
     }
     this.msgbox("success", "Successful", "Connected, waiting for image...");
     globals.pushEvent("peer_info", pi);
-    // Enable keyboard capture immediately after auth when no local text input is focused
-    // so early keystrokes are not dropped while waiting for an extra canvas focus cycle.
-    if (!this.isViewOnly() && typeof document !== "undefined" && document.hasFocus()) {
-      const active = document.activeElement as HTMLElement | null;
-      const isTextField =
-        active &&
-        (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable);
-      if (!isTextField) {
-        this._keyboardCaptureActive = true;
-      }
-    }
     const p = this.shouldAutoLogin();
     if (p) this.inputOsPassword(p);
     const username = this.getOption("info")?.username;
