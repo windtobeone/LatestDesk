@@ -55,6 +55,7 @@ export default class Connection {
   _ogvMissedDeltaAfterKey: boolean = false;
   _ogvWaitingForKey: boolean = true;
   _ogvInFlight: number = 0;
+  _ogvConsecutiveErrors: number = 0;
   _lastOgvRefreshTs: number = 0;
   _pendingMouseMove: { x: number; y: number; modifiers: message.ControlKey[] } | null = null;
   _mouseMoveRaf: number | null = null;
@@ -769,6 +770,7 @@ export default class Connection {
     this._ogvMissedDeltaAfterKey = false;
     this._ogvWaitingForKey = true;
     this._ogvInFlight = 0;
+    this._ogvConsecutiveErrors = 0;
     globals.resetNativeVideoState();
     if (typeof document !== "undefined") {
       const el = document.getElementById("remote-cursor");
@@ -1015,11 +1017,17 @@ export default class Connection {
           if (this._closed || this._videoDecoder !== dec) return;
           if (sendAck && i == n) this.sendVideoReceived();
           if (!ok) {
-            // Reference frame missing or corrupt VP9 delta -> self-heal with a fresh keyframe
-            this._ogvWaitingForKey = true;
-            this._requestOgvKeyFrameThrottled(false);
+            // Only self-heal after consecutive decode failures so a single non-visible/alt-ref
+            // VP9 packet never triggers an unnecessary encoder SWITCH on the remote host.
+            this._ogvConsecutiveErrors += 1;
+            if (this._ogvConsecutiveErrors >= 3) {
+              this._ogvConsecutiveErrors = 0;
+              this._ogvWaitingForKey = true;
+              this._requestOgvKeyFrameThrottled(false);
+            }
             return;
           }
+          this._ogvConsecutiveErrors = 0;
           if (dec.frameBuffer && n == i) {
             this._fpsCount += 1;
             const fb = dec.frameBuffer;
@@ -1066,6 +1074,7 @@ export default class Connection {
       }
       this._videoDecoder = decoder;
       this._ogvInFlight = 0;
+      this._ogvConsecutiveErrors = 0;
       const kf = this._pendingOgvKeyFrame;
       const missedDeltas = this._ogvMissedDeltaAfterKey;
       this._pendingOgvKeyFrame = null;
@@ -1595,6 +1604,7 @@ export default class Connection {
     this._ogvMissedDeltaAfterKey = false;
     this._ogvWaitingForKey = true;
     this._ogvInFlight = 0;
+    this._ogvConsecutiveErrors = 0;
 
     const wcCaps = getCachedWebCodecsCapabilities();
     if (wcCaps?.available && !this._webCodecsDisabled) {

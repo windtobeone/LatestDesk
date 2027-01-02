@@ -21,46 +21,55 @@
 */
 import { simd } from "wasm-feature-detect";
 
-let cachedCodecClassPromise = null;
+let cachedSimdPromise = null;
 let prewarmedDecoder = null;
 let prewarmInFlight = false;
 
-function getVp9CodecClass() {
-  if (cachedCodecClassPromise) return cachedCodecClassPromise;
-  cachedCodecClassPromise = (async () => {
-    const isSIMD = await simd();
-    const canThread =
-      typeof SharedArrayBuffer !== "undefined" &&
-      Boolean(typeof self !== "undefined" && self.crossOriginIsolated);
-    return new Promise((resolve, reject) => {
-      try {
-        window.OGVLoader.loadClass(
-          isSIMD ? "OGVDecoderVideoVP9SIMDW" : "OGVDecoderVideoVP9W",
-          (videoCodecClass) => {
-            window.videoCodecClass = videoCodecClass;
-            resolve(videoCodecClass);
-          },
-          { worker: true, threading: canThread }
-        );
-      } catch (err) {
-        cachedCodecClassPromise = null;
-        reject(err);
-      }
-    });
-  })();
-  return cachedCodecClassPromise;
+function detectSimdCached() {
+  if (!cachedSimdPromise) {
+    cachedSimdPromise = simd().catch(() => false);
+  }
+  return cachedSimdPromise;
+}
+
+// IMPORTANT: Never cache the `videoCodecClass` returned by `OGVLoader.loadClass(..., { worker: true })`!
+// Inside ogv.js (`OGVLoaderWeb.workerProxy`), each `loadClass` call creates ONE dedicated Web Worker
+// and closes over it inside `videoCodecClass`; reusing that factory across connections or prewarm
+// either overwrites an active decoder's `this.target` mid-stream or posts into a terminated Worker.
+async function createFreshVp9Decoder() {
+  const isSIMD = await detectSimdCached();
+  const canThread =
+    typeof SharedArrayBuffer !== "undefined" &&
+    Boolean(typeof self !== "undefined" && self.crossOriginIsolated);
+  return new Promise((resolve, reject) => {
+    try {
+      window.OGVLoader.loadClass(
+        isSIMD ? "OGVDecoderVideoVP9SIMDW" : "OGVDecoderVideoVP9W",
+        (videoCodecClass) => {
+          window.videoCodecClass = videoCodecClass;
+          Promise.resolve(videoCodecClass({ videoFormat: {} }))
+            .then((decoder) => {
+              decoder.init(() => {
+                resolve(decoder);
+              });
+            })
+            .catch(reject);
+        },
+        { worker: true, threading: canThread }
+      );
+    } catch (err) {
+      reject(err);
+    }
+  });
 }
 
 export function prewarmVp9Decoder() {
   if (prewarmedDecoder || prewarmInFlight) return;
   prewarmInFlight = true;
-  getVp9CodecClass()
-    .then((videoCodecClass) => videoCodecClass({ videoFormat: {} }))
+  createFreshVp9Decoder()
     .then((decoder) => {
-      decoder.init(() => {
-        prewarmedDecoder = decoder;
-        prewarmInFlight = false;
-      });
+      prewarmedDecoder = decoder;
+      prewarmInFlight = false;
     })
     .catch(() => {
       prewarmInFlight = false;
@@ -72,16 +81,13 @@ export async function loadVp9(callback) {
     const ready = prewarmedDecoder;
     prewarmedDecoder = null;
     callback(ready);
-    // Replenish a fresh standby VP9 WASM decoder in the background for the next connect/reconnect
+    // Replenish a brand-new isolated Worker + VP9 WASM decoder in the background for next connect/reconnect
     setTimeout(() => prewarmVp9Decoder(), 50);
     return;
   }
   try {
-    const videoCodecClass = await getVp9CodecClass();
-    const decoder = await videoCodecClass({ videoFormat: {} });
-    decoder.init(() => {
-      callback(decoder);
-    });
+    const decoder = await createFreshVp9Decoder();
+    callback(decoder);
   } catch (err) {
     console.error("[codec.js] Failed to initialize VP9 WASM decoder:", err);
     callback(null);
