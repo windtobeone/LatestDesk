@@ -265,6 +265,23 @@ export default class Connection {
       return;
     }
 
+    // Attach incoming ICE candidate listener BEFORE sending PunchHoleRequest so
+    // early peer candidates arriving in the same tick as RelayResponse are never
+    // stranded in Websock._buf before the listener is registered.
+    if (webrtcSock && webrtcSessionKey) {
+      const activeWebRtc = webrtcSock;
+      const expectedSessionKey = webrtcSessionKey;
+      rzWs.on("message", (m: rendezvous.RendezvousMessage) => {
+        if (
+          m?.ice_candidate &&
+          m.ice_candidate.session_key === expectedSessionKey &&
+          m.ice_candidate.candidate
+        ) {
+          activeWebRtc.addRemoteCandidate(m.ice_candidate.candidate);
+        }
+      });
+    }
+
     const conn_type = this.connType;
     const nat_type = rendezvous.NatType.SYMMETRIC;
     const effectiveKey = getEffectiveOption("key") || undefined;
@@ -311,14 +328,7 @@ export default class Connection {
         }
         const nextMsg = (await rzWs.next(remaining)) as rendezvous.RendezvousMessage;
         if (nextMsg.ice_candidate) {
-          if (
-            webrtcSock &&
-            webrtcSessionKey &&
-            nextMsg.ice_candidate.session_key === webrtcSessionKey &&
-            nextMsg.ice_candidate.candidate
-          ) {
-            webrtcSock.addRemoteCandidate(nextMsg.ice_candidate.candidate);
-          }
+          // Already delivered synchronously via rzWs.on("message", ...) above
           continue;
         }
         msg = nextMsg;
@@ -379,15 +389,6 @@ export default class Connection {
       // automatically fall back to hbbr WebSocket relay on timeout, failure, or DTLS mismatch.
       if (webrtcSock && rr.webrtc_sdp_answer) {
         const activeWebRtc = webrtcSock;
-        rzWs.on("message", (m: rendezvous.RendezvousMessage) => {
-          if (
-            m?.ice_candidate &&
-            m.ice_candidate.session_key === webrtcSessionKey &&
-            m.ice_candidate.candidate
-          ) {
-            activeWebRtc.addRemoteCandidate(m.ice_candidate.candidate);
-          }
-        });
         let webrtcConnected = false;
         try {
           await activeWebRtc.applyAnswerAndWaitOpen(rr.webrtc_sdp_answer, 2800);
