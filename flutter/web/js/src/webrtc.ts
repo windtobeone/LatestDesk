@@ -636,6 +636,7 @@ export default class WebRtcSocket {
     this._reassembler.reset();
     this._failOpenWaiters(new Error("WebRTC closed"));
     this._rejectAllWaiters({ type: "close" });
+    const wasOpen = this._dc?.readyState === "open";
     if (this._dc) {
       try {
         this._dc.onmessage = null;
@@ -647,12 +648,24 @@ export default class WebRtcSocket {
       this._dc = null;
     }
     if (this._pc) {
-      try {
-        this._pc.onicecandidate = null;
-        this._pc.onconnectionstatechange = null;
-        this._pc.close();
-      } catch {}
+      const pc = this._pc;
       this._pc = null;
+      try {
+        pc.onicecandidate = null;
+        pc.onconnectionstatechange = null;
+      } catch {}
+      if (wasOpen) {
+        // Allow queued Misc.CloseReason + SCTP close frames to flush over UDP before tearing down ICE/DTLS
+        setTimeout(() => {
+          try {
+            pc.close();
+          } catch {}
+        }, 120);
+      } else {
+        try {
+          pc.close();
+        } catch {}
+      }
     }
   }
 }

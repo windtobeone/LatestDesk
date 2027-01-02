@@ -2,7 +2,7 @@ import WebTransportSocket from "./webtransport";
 import WebRtcSocket, { isWebRtcSupported } from "./webrtc";
 import * as message from "./message.js";
 import * as rendezvous from "./rendezvous.js";
-import { loadVp9 } from "./codec";
+import { loadVp9, prewarmVp9Decoder } from "./codec";
 import {
   WebCodecsVideoDecoder,
   VideoCodecKind,
@@ -70,6 +70,7 @@ export default class Connection {
   private _boundKeyDown?: (e: KeyboardEvent) => void;
   private _boundKeyUp?: (e: KeyboardEvent) => void;
   private _boundBlur?: () => void;
+  private _boundPageHide?: () => void;
   connType: rendezvous.ConnType = rendezvous.ConnType.DEFAULT_CONN;
   isTerminalAdmin: boolean = false;
   osUsername?: string;
@@ -184,6 +185,7 @@ export default class Connection {
   async start(id: string) {
     try {
       this._closed = false;
+      this.bindKeyboardHook();
       this.startQualityStats();
       await this._start(id, 0);
     } catch (e: any) {
@@ -721,9 +723,22 @@ export default class Connection {
     }
   }
 
-  close() {
+  close(fromRemote = false) {
+    if (this._closed) return;
+    // Gracefully notify remote peer via Misc.CloseReason before closing the data channel so the
+    // peer tears down this session in <1ms instead of leaving a 5-12s WebRTC zombie session.
+    if (!fromRemote && this._ws && this._ws !== this._rzWs) {
+      try {
+        const misc = message.Misc.fromPartial({ close_reason: "Closed by client" });
+        this._ws.sendMessage({ misc });
+      } catch {}
+    }
     this._closed = true;
     this.unbindKeyboardHook();
+    if (this._boundPageHide && typeof window !== "undefined") {
+      window.removeEventListener("pagehide", this._boundPageHide);
+      this._boundPageHide = undefined;
+    }
     if (globals.isBrowserFullscreen()) {
       globals.setBrowserFullscreen(false);
     } else if (
@@ -772,6 +787,11 @@ export default class Connection {
     this._ogvInFlight = 0;
     this._ogvConsecutiveErrors = 0;
     globals.resetNativeVideoState();
+    // Lazily replenish a fresh standby VP9 WASM Worker after disconnect (not during connect startup)
+    const wcCaps = getCachedWebCodecsCapabilities();
+    if (!wcCaps?.vp9) {
+      setTimeout(() => prewarmVp9Decoder(), 150);
+    }
     if (typeof document !== "undefined") {
       const el = document.getElementById("remote-cursor");
       if (el) el.style.display = "none";
@@ -1006,6 +1026,13 @@ export default class Connection {
       if (sendAck) this.sendVideoReceived();
       return;
     }
+    // Pipeline early ACK when the ogv.js Worker queue is not backed up so the remote host can
+    // capture/encode frame N+1 in parallel while WASM decodes frame N; defer ACK to callback
+    // when >= 2 frames are already in flight for natural backpressure.
+    const earlyAck = sendAck && this._ogvInFlight < 2;
+    if (earlyAck) {
+      this.sendVideoReceived();
+    }
     this._ogvInFlight += n;
     for (let k = 0; k < n; k++) {
       const buf = rawFrames[k];
@@ -1015,7 +1042,7 @@ export default class Connection {
           this._ogvInFlight = Math.max(0, this._ogvInFlight - 1);
           i++;
           if (this._closed || this._videoDecoder !== dec) return;
-          if (sendAck && i == n) this.sendVideoReceived();
+          if (sendAck && !earlyAck && i == n) this.sendVideoReceived();
           if (!ok) {
             // Only self-heal after consecutive decode failures so a single non-visible/alt-ref
             // VP9 packet never triggers an unnecessary encoder SWITCH on the remote host.
@@ -1050,7 +1077,7 @@ export default class Connection {
         i++;
         console.error("[ogv] processFrame threw:", err);
         if (!this._closed && this._videoDecoder === dec) {
-          if (sendAck && i == n) this.sendVideoReceived();
+          if (sendAck && !earlyAck && i == n) this.sendVideoReceived();
           this._ogvWaitingForKey = true;
           this._requestOgvKeyFrameThrottled(false);
         }
@@ -1235,6 +1262,12 @@ export default class Connection {
     }
     this.msgbox("success", "Successful", "Connected, waiting for image...");
     globals.pushEvent("peer_info", pi);
+    // Send an immediate RTT probe so server VIDEO_QOS ramps up quickly from INIT_FPS (15)
+    try {
+      this._ws?.sendMessage({
+        test_delay: message.TestDelay.fromPartial({ from_client: true, time: Date.now() }),
+      });
+    } catch {}
     const p = this.shouldAutoLogin();
     if (p) this.inputOsPassword(p);
     const username = this.getOption("info")?.username;
@@ -1293,7 +1326,7 @@ export default class Connection {
       globals.pushEvent("switch_display", misc.switch_display);
     } else if (misc.close_reason) {
       this.msgbox("error", "Connection Error", misc.close_reason);
-      this.close();
+      this.close(true);
       return false;
     }
     return true;
@@ -1753,6 +1786,11 @@ export default class Connection {
     this._boundBlur = () => {
       this.setKeyboardCaptureActive(false);
     };
+
+    if (!this._boundPageHide && typeof window !== "undefined") {
+      this._boundPageHide = () => this.close();
+      window.addEventListener("pagehide", this._boundPageHide);
+    }
 
     window.addEventListener('keydown', this._boundKeyDown, true); // Capture phase
     window.addEventListener('keyup', this._boundKeyUp, true); // Capture phase

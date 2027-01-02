@@ -23,7 +23,7 @@ import { simd } from "wasm-feature-detect";
 
 let cachedSimdPromise = null;
 let prewarmedDecoder = null;
-let prewarmInFlight = false;
+let prewarmPromise = null;
 
 function detectSimdCached() {
   if (!cachedSimdPromise) {
@@ -64,16 +64,23 @@ async function createFreshVp9Decoder() {
 }
 
 export function prewarmVp9Decoder() {
-  if (prewarmedDecoder || prewarmInFlight) return;
-  prewarmInFlight = true;
-  createFreshVp9Decoder()
+  if (prewarmedDecoder || prewarmPromise) return;
+  const p = createFreshVp9Decoder()
     .then((decoder) => {
-      prewarmedDecoder = decoder;
-      prewarmInFlight = false;
+      if (prewarmPromise === p) {
+        prewarmedDecoder = decoder;
+        prewarmPromise = null;
+      }
+      return decoder;
     })
-    .catch(() => {
-      prewarmInFlight = false;
+    .catch((err) => {
+      if (prewarmPromise === p) {
+        prewarmPromise = null;
+      }
+      throw err;
     });
+  prewarmPromise = p;
+  p.catch(() => {});
 }
 
 export async function loadVp9(callback) {
@@ -81,9 +88,22 @@ export async function loadVp9(callback) {
     const ready = prewarmedDecoder;
     prewarmedDecoder = null;
     callback(ready);
-    // Replenish a brand-new isolated Worker + VP9 WASM decoder in the background for next connect/reconnect
-    setTimeout(() => prewarmVp9Decoder(), 50);
     return;
+  }
+  if (prewarmPromise) {
+    // Adopt the in-flight prewarm Worker instead of compiling a duplicate 1.5MB WASM module
+    const inFlight = prewarmPromise;
+    prewarmPromise = null;
+    try {
+      const ready = await inFlight;
+      if (prewarmedDecoder === ready) {
+        prewarmedDecoder = null;
+      }
+      callback(ready);
+      return;
+    } catch {
+      // Fall through to fresh creation below
+    }
   }
   try {
     const decoder = await createFreshVp9Decoder();
