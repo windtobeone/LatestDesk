@@ -379,6 +379,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 let mut status_timer =
                     crate::rustdesk_interval(time::interval(Duration::new(1, 0)));
                 let mut fps_instant = Instant::now();
+                let mut prev_quic_loss: Option<(u64, u64)> = None;
 
                 let _keep_it = client::hc_connection(feedback, rendezvous_server, token).await;
                 let mut last_recv_time = Instant::now();
@@ -512,9 +513,41 @@ impl<T: InvokeUiSession> Remote<T> {
                                 // Correcting the inaccuracy of status_timer
                                 (k.clone(), (*v.frame_count.read().unwrap() as i32) * 1000 / elapsed as i32)
                             }).collect::<HashMap<usize, i32>>();
+                            let mut total_frame_us: u64 = 0;
+                            let mut total_frame_n: u64 = 0;
                             self.video_threads.iter().for_each(|(_, v)| {
                                 *v.frame_count.write().unwrap() = 0;
+                                total_frame_us = total_frame_us.saturating_add(
+                                    v.frame_time_us.swap(0, Ordering::Relaxed),
+                                );
+                                total_frame_n = total_frame_n.saturating_add(
+                                    v.frame_time_count.swap(0, Ordering::Relaxed),
+                                );
                             });
+                            let frame_ms = if total_frame_n > 0 {
+                                Some((total_frame_us as f32 / total_frame_n as f32) / 1000.0)
+                            } else {
+                                None
+                            };
+                            let loss_rate = if let Some((lost, sent)) =
+                                peer.quic_packet_loss_counters()
+                            {
+                                let rate = if let Some((prev_lost, prev_sent)) = prev_quic_loss {
+                                    let d_lost = lost.saturating_sub(prev_lost);
+                                    let d_sent = sent.saturating_sub(prev_sent);
+                                    if d_sent > 0 {
+                                        ((d_lost as f32) * 100.0 / (d_sent as f32)).clamp(0.0, 100.0)
+                                    } else {
+                                        0.0
+                                    }
+                                } else {
+                                    0.0
+                                };
+                                prev_quic_loss = Some((lost, sent));
+                                Some(rate)
+                            } else {
+                                None
+                            };
                             self.fps_control(direct, fps.clone(), &mut peer).await;
                             let chroma = self.chroma.read().unwrap().clone();
                             let chroma = match chroma {
@@ -533,6 +566,8 @@ impl<T: InvokeUiSession> Remote<T> {
                                 fps,
                                 chroma,
                                 codec_format,
+                                frame_ms,
+                                loss_rate,
                                 ..Default::default()
                             });
                         }
@@ -3148,12 +3183,16 @@ impl<T: InvokeUiSession> Remote<T> {
         let (video_sender, video_receiver) = std::sync::mpsc::channel::<MediaData>();
         let decode_fps = Arc::new(RwLock::new(None));
         let frame_count = Arc::new(RwLock::new(0));
+        let frame_time_us = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let frame_time_count = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let discard_queue = Arc::new(RwLock::new(false));
         let video_thread = VideoThread {
             video_queue: video_queue.clone(),
             video_sender,
             decode_fps: decode_fps.clone(),
             frame_count: frame_count.clone(),
+            frame_time_us: frame_time_us.clone(),
+            frame_time_count: frame_time_count.clone(),
             fps_control: Default::default(),
             discard_queue: discard_queue.clone(),
         };
@@ -3166,6 +3205,8 @@ impl<T: InvokeUiSession> Remote<T> {
             decode_fps,
             self.chroma.clone(),
             discard_queue,
+            frame_time_us,
+            frame_time_count,
             move |display: usize,
                   data: &mut scrap::ImageRgb,
                   _texture: *mut c_void,
@@ -3404,6 +3445,8 @@ struct VideoThread {
     video_sender: MediaSender,
     decode_fps: Arc<RwLock<Option<usize>>>,
     frame_count: Arc<RwLock<usize>>,
+    frame_time_us: Arc<std::sync::atomic::AtomicU64>,
+    frame_time_count: Arc<std::sync::atomic::AtomicU64>,
     discard_queue: Arc<RwLock<bool>>,
     fps_control: FpsControl,
 }
@@ -3494,6 +3537,8 @@ mod tests {
                 video_sender,
                 decode_fps: Arc::new(RwLock::new(Some(23))),
                 frame_count: Default::default(),
+                frame_time_us: Default::default(),
+                frame_time_count: Default::default(),
                 discard_queue: Default::default(),
                 fps_control: Default::default(),
             },

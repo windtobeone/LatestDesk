@@ -4330,6 +4330,8 @@ pub fn start_video_thread<F, T>(
     fps: Arc<RwLock<Option<usize>>>,
     chroma: Arc<RwLock<Option<Chroma>>>,
     discard_queue: Arc<RwLock<bool>>,
+    frame_time_us: Arc<std::sync::atomic::AtomicU64>,
+    frame_time_count: Arc<std::sync::atomic::AtomicU64>,
     video_callback: F,
 ) where
     F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool) + Send,
@@ -4403,12 +4405,22 @@ pub fn start_video_thread<F, T>(
                                         *chroma.write().unwrap() = tmp_chroma;
                                     }
 
+                                    let frame_elapsed = start.elapsed();
+                                    frame_time_us.fetch_add(
+                                        frame_elapsed.as_micros() as u64,
+                                        std::sync::atomic::Ordering::Relaxed,
+                                    );
+                                    frame_time_count.fetch_add(
+                                        1,
+                                        std::sync::atomic::Ordering::Relaxed,
+                                    );
+
                                     // fps calculation
                                     fps_calculate(
                                         &mut skip_beginning,
                                         &fps,
                                         format_changed,
-                                        start.elapsed(),
+                                        frame_elapsed,
                                         &mut count,
                                         &mut duration,
                                     );

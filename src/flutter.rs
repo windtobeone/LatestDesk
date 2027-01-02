@@ -734,6 +734,14 @@ impl InvokeUiSession for FlutterHandler {
                     &status.codec_format.map_or(NULL, |it| it.to_string()),
                 ),
                 ("chroma", &status.chroma.map_or(NULL, |it| it.to_string())),
+                (
+                    "frame_ms",
+                    &status.frame_ms.map_or(NULL, |it| format!("{:.1}", it)),
+                ),
+                (
+                    "loss_rate",
+                    &status.loss_rate.map_or(NULL, |it| format!("{:.1}", it)),
+                ),
             ],
             &[],
         );

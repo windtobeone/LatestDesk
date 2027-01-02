@@ -276,6 +276,15 @@ impl Stream {
         }
     }
 
+    /// Return cumulative `(lost_packets, sent_packets)` when this stream uses Native QUIC.
+    #[inline]
+    pub fn quic_packet_loss_counters(&self) -> Option<(u64, u64)> {
+        match self {
+            Self::Quic(q) => Some(q.packet_loss_counters()),
+            _ => None,
+        }
+    }
+
     /// Proactively rebind the local UDP socket on Native QUIC streams to recover from
     /// Wi-Fi AP roams or NIC switches without tearing down the session.
     #[inline]

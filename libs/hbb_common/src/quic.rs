@@ -545,6 +545,12 @@ impl QuicFramedStream {
         self.conn.rtt()
     }
 
+    /// Returns cumulative `(lost_packets, sent_packets)` from Quinn path stats.
+    pub fn packet_loss_counters(&self) -> (u64, u64) {
+        let stats = self.conn.stats();
+        (stats.path.lost_packets, stats.path.sent_packets)
+    }
+
     #[inline]
     pub fn remote_addr(&self) -> SocketAddr {
         self.addr

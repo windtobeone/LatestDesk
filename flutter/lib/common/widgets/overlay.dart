@@ -621,11 +621,124 @@ class _QualityMonitorState extends State<QualityMonitor> {
     return '$h:$m:$s';
   }
 
+  String _formatBitrate(String? rawSpeed) {
+    if (rawSpeed == null || rawSpeed.trim().isEmpty) return '0.0 Kbps';
+    final s = rawSpeed.trim();
+    final match =
+        RegExp(r'^([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z/]+)?$').firstMatch(s);
+    if (match == null) return s;
+    final val = double.tryParse(match.group(1) ?? '');
+    if (val == null) return s;
+    final unit = (match.group(2) ?? '').toLowerCase();
+    double kbps;
+    if (unit == 'kb/s') {
+      kbps = val * 8.0;
+    } else if (unit == 'mb/s') {
+      kbps = val * 8000.0;
+    } else if (unit == 'b/s') {
+      kbps = val * 8.0 / 1000.0;
+    } else if (unit == 'kbps') {
+      kbps = val;
+    } else if (unit == 'mbps') {
+      kbps = val * 1000.0;
+    } else {
+      return s;
+    }
+    if (kbps >= 1000.0) {
+      return '${(kbps / 1000.0).toStringAsFixed(1)} Mbps';
+    }
+    return '${kbps.toStringAsFixed(1)} Kbps';
+  }
+
+  String _formatTransport(FfiModel? ffiModel) {
+    final streamType = (ffiModel?.cachedPeerData.streamType ?? '').trim();
+    final isDirect = ffiModel?.direct;
+    if (streamType.contains('(') && streamType.contains(')')) {
+      return streamType
+          .replaceAll('(', '')
+          .replaceAll(')', '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+    }
+    if (isDirect != null) {
+      final mode = isDirect ? 'Direct' : 'Relay';
+      return streamType.isNotEmpty ? '$streamType $mode' : mode;
+    }
+    return streamType;
+  }
+
+  String _formatResolutionLabel(int w, int h) {
+    if (w <= 0 || h <= 0) return '';
+    if (h >= 4320) return '8K';
+    if (h == 2160) return '4K';
+    if (h == 1440) return '2K';
+    if (h == 1080) return '1080P';
+    if (h == 900) return '900P';
+    if (h == 720) return '720P';
+    return '${w}x$h';
+  }
+
+  String _resolveResolution(QualityMonitorData data, FfiModel? ffiModel) {
+    final raw = data.resolution?.trim();
+    if (raw != null && raw.contains('x')) {
+      final parts = raw.split('x');
+      if (parts.length == 2) {
+        final w = int.tryParse(parts[0].trim()) ?? 0;
+        final h = int.tryParse(parts[1].trim()) ?? 0;
+        final label = _formatResolutionLabel(w, h);
+        if (label.isNotEmpty) return label;
+      }
+    }
+    final pi = ffiModel?.pi;
+    if (pi != null && pi.displays.isNotEmpty) {
+      final idx = pi.currentDisplay;
+      if (idx >= 0 && idx < pi.displays.length) {
+        final d = pi.displays[idx];
+        return _formatResolutionLabel(d.width, d.height);
+      }
+      if (pi.displays.length == 1) {
+        final d = pi.displays.first;
+        return _formatResolutionLabel(d.width, d.height);
+      }
+    }
+    return '';
+  }
+
+  String _shortCodec(String? rawCodec) {
+    if (rawCodec == null || rawCodec.trim().isEmpty) return '';
+    final c = rawCodec.trim();
+    final upper = c.toUpperCase();
+    if (upper.startsWith('H.264') || upper.startsWith('H264')) return 'H264';
+    if (upper.startsWith('H.265') ||
+        upper.startsWith('H265') ||
+        upper.startsWith('HEVC')) {
+      return 'H265';
+    }
+    if (upper.startsWith('AV1')) return 'AV1';
+    if (upper.startsWith('VP9')) return 'VP9';
+    if (upper.startsWith('VP8')) return 'VP8';
+    return c.split(' ').first;
+  }
+
   Color _delayColor(int? ms) {
     if (ms == null) return const Color(0xFFE2E8F0);
     if (ms <= 50) return const Color(0xFF34D399);
     if (ms <= 150) return const Color(0xFFFBBF24);
     return const Color(0xFFF87171);
+  }
+
+  Color _frameColor(double? ms) {
+    if (ms == null) return const Color(0xFFE2E8F0);
+    if (ms >= 66.0) return const Color(0xFFF87171);
+    if (ms >= 33.0) return const Color(0xFFFBBF24);
+    return const Color(0xFFE2E8F0);
+  }
+
+  Color _lossColor(double? pct) {
+    if (pct == null) return const Color(0xFFE2E8F0);
+    if (pct >= 5.0) return const Color(0xFFF87171);
+    if (pct >= 1.0) return const Color(0xFFFBBF24);
+    return const Color(0xFFE2E8F0);
   }
 
   Widget _line(String text, {Color color = const Color(0xFFE2E8F0)}) {
@@ -638,6 +751,14 @@ class _QualityMonitorState extends State<QualityMonitor> {
         fontSize: 11,
         height: 1.38,
         fontWeight: FontWeight.w500,
+        fontFamily: 'Consolas',
+        fontFamilyFallback: const [
+          'SF Mono',
+          'Menlo',
+          'Monaco',
+          'Ubuntu Mono',
+          'monospace',
+        ],
         fontFeatures: const [ui.FontFeature.tabularFigures()],
       ),
     );
@@ -651,42 +772,47 @@ class _QualityMonitorState extends State<QualityMonitor> {
     final data = model.data;
     final ffiModel = model.parent.target?.ffiModel;
     final elapsed = _formatElapsed(DateTime.now().difference(_startedAt));
-    final streamType = ffiModel?.cachedPeerData.streamType ?? '';
-    final isDirect = ffiModel?.direct;
-    final String transportLabel;
-    if (model.webrtcTransport != null) {
-      transportLabel = model.webrtcTransport!;
-    } else if (isDirect != null) {
-      final mode = isDirect ? 'Direct' : 'Relay';
-      transportLabel = streamType.isNotEmpty ? '$streamType $mode' : mode;
-    } else {
-      transportLabel = streamType;
-    }
+    final transportLabel = _formatTransport(ffiModel);
 
     final rawDelay = data.delay?.trim();
     final delayMs = rawDelay != null ? int.tryParse(rawDelay) : null;
     final fpsText = (data.fps != null && data.fps!.trim().isNotEmpty)
         ? '${data.fps!.trim()} fps'
         : '- fps';
-    final speedText = (data.speed != null && data.speed!.trim().isNotEmpty)
-        ? data.speed!.trim()
-        : '-';
+    final bitrateText = _formatBitrate(data.speed);
     final delayText = delayMs != null ? '$delayMs ms' : '- ms';
-    final codecParts = <String>[
-      if (data.codecFormat != null && data.codecFormat!.trim().isNotEmpty)
-        data.codecFormat!.trim(),
-      if (data.targetBitrate != null && data.targetBitrate!.trim().isNotEmpty)
-        '${data.targetBitrate!.trim()} kb',
+
+    final frameMsVal =
+        data.frameMs != null ? double.tryParse(data.frameMs!.trim()) : null;
+    final String? frameText;
+    if (frameMsVal != null && frameMsVal > 0) {
+      frameText = frameMsVal < 1.0
+          ? '<1 ms frm.'
+          : '${frameMsVal.round()} ms frm.';
+    } else {
+      frameText = null;
+    }
+
+    final lossVal =
+        data.lossRate != null ? double.tryParse(data.lossRate!.trim()) : null;
+    final lossText =
+        lossVal != null ? '${lossVal.toStringAsFixed(1)}% loss' : null;
+
+    final resLabel = _resolveResolution(data, ffiModel);
+    final codecLabel = _shortCodec(data.codecFormat);
+    final specParts = <String>[
+      if (resLabel.isNotEmpty) resLabel,
+      if (codecLabel.isNotEmpty) codecLabel,
     ];
 
     return Container(
-      constraints: const BoxConstraints(minWidth: 108, maxWidth: 176),
+      constraints: const BoxConstraints(minWidth: 112, maxWidth: 172),
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
       decoration: BoxDecoration(
-        color: const Color(0xB8111827),
+        color: const Color(0xC20D1117),
         borderRadius: BorderRadius.circular(6),
         border: Border.all(
-          color: Colors.white.withOpacity(0.12),
+          color: Colors.white.withOpacity(0.10),
           width: 0.75,
         ),
       ),
@@ -694,14 +820,17 @@ class _QualityMonitorState extends State<QualityMonitor> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _line(elapsed, color: const Color(0xFF94A3B8)),
+          _line(elapsed, color: const Color(0xFFF8FAFC)),
           if (transportLabel.isNotEmpty)
             _line(transportLabel, color: const Color(0xFFCBD5E1)),
           _line(fpsText),
-          _line(speedText),
+          _line(bitrateText),
           _line(delayText, color: _delayColor(delayMs)),
-          if (codecParts.isNotEmpty)
-            _line(codecParts.join(' · '), color: const Color(0xFF94A3B8)),
+          if (frameText != null)
+            _line(frameText, color: _frameColor(frameMsVal)),
+          if (lossText != null) _line(lossText, color: _lossColor(lossVal)),
+          if (specParts.isNotEmpty)
+            _line(specParts.join(' · '), color: const Color(0xFFCBD5E1)),
         ],
       ),
     );
