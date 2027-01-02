@@ -2,7 +2,7 @@ import Connection from "./connection";
 import Websock from "./websock";
 import _sodium from "libsodium-wrappers";
 import { CursorData } from "./message";
-import { loadVp9 } from "./codec";
+import { loadVp9, prewarmVp9Decoder } from "./codec";
 import { probeWebCodecsCapabilities } from "./webcodecs";
 import { checkIfRetry, version } from "./gen_js_from_hbb";
 import { getSupportedLangsJson, initZstd, translate } from "./common";
@@ -234,10 +234,16 @@ if (typeof window !== "undefined") {
   };
 }
 
+function shouldUseNativeCanvasFastPath() {
+  // Desktop remote-desktop sessions always mount WebNativeVideoCanvas via HtmlElementView.
+  // Using the zero-readback path immediately (even on frames arriving before HtmlElementView
+  // finishes its first layout) avoids synchronous 8MB getImageData/gl.readPixels main-thread stalls.
+  return nativeCanvasActive || (isDesktop() && (!curConn || curConn.connType !== 4));
+}
+
 /**
  * Render a hardware-decoded WebCodecs VideoFrame directly to GPU 2D canvas (zero readPixels).
- * Falls back to ImageData -> onRgba only when the Flutter native canvas host is not mounted
- * (e.g., web-monitor iframe).
+ * Falls back to ImageData -> onRgba only for mobile / view-camera pages using Flutter ImagePainter.
  */
 export function drawVideoFrame(videoFrame) {
   const displayWidth = videoFrame.displayWidth || videoFrame.codedWidth || 0;
@@ -248,14 +254,14 @@ export function drawVideoFrame(videoFrame) {
   const c2d = ensureCanvas2d(displayWidth, displayHeight);
   if (!c2d || !ctx2d) return;
 
-  if (nativeCanvasActive) {
+  if (shouldUseNativeCanvasFastPath()) {
     showActiveCanvas("2d");
     ctx2d.drawImage(videoFrame, 0, 0, displayWidth, displayHeight);
     notifyNativeFrameReadyIfNeeded();
     return;
   }
 
-  // Fallback for pages without HtmlElementView host (e.g. web-monitor)
+  // Fallback for mobile / view-camera pages without HtmlElementView host
   ctx2d.drawImage(videoFrame, 0, 0, displayWidth, displayHeight);
   const imgData = ctx2d.getImageData(0, 0, displayWidth, displayHeight);
   if (typeof onRgba === "function") {
@@ -287,7 +293,7 @@ export function draw(frame) {
   if (!yuvCanvas || !canvasGl) return;
 
   // Fast path: zero-readback GPU WebGL YUV shader straight to screen!
-  if (nativeCanvasActive) {
+  if (shouldUseNativeCanvasFastPath()) {
     showActiveCanvas("gl");
     yuvCanvas.drawFrame(frame);
     notifyNativeFrameReadyIfNeeded();
@@ -928,7 +934,7 @@ window.init = async () => {
     pcmPlayer.feed(e.data);
   }
   if (!wcCaps.vp9) {
-    loadVp9(() => { });
+    prewarmVp9Decoder();
   }
   await initZstd();
   if (typeof window.onInitFinished === 'function') {

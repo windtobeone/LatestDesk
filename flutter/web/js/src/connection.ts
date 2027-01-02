@@ -6,6 +6,7 @@ import { loadVp9 } from "./codec";
 import {
   WebCodecsVideoDecoder,
   VideoCodecKind,
+  detectKeyframe,
   getCachedWebCodecsCapabilities,
   probeWebCodecsCapabilities,
 } from "./webcodecs";
@@ -50,6 +51,7 @@ export default class Connection {
   _webCodecsDisabled: boolean = false;
   _activeCodecName: string = "VP9";
   _ogvLoading: boolean = false;
+  _pendingOgvFrames: Uint8Array[] = [];
   _pendingMouseMove: { x: number; y: number; modifiers: message.ControlKey[] } | null = null;
   _mouseMoveRaf: number | null = null;
   _password: Uint8Array | undefined;
@@ -615,14 +617,18 @@ export default class Connection {
         } else if (r.peer_info) {
           this.handlePeerInfo(r.peer_info);
           setTimeout(() => {
-            try { this.inputMouse(0, 0, 0); } catch(e){}
-          }, 500);
+            if (!this._closed) {
+              try { this.inputMouse(0, 0, 0); } catch(e){}
+            }
+          }, 50);
         }
       } else if (msg?.peer_info) {
         this.handlePeerInfo(msg.peer_info);
         setTimeout(() => {
-          try { this.inputMouse(0, 0, 0); } catch(e){}
-        }, 500);
+          if (!this._closed) {
+            try { this.inputMouse(0, 0, 0); } catch(e){}
+          }
+        }, 50);
       } else if (msg?.video_frame) {
         this.handleVideoFrame(msg?.video_frame!);
       } else if (msg?.clipboard) {
@@ -755,6 +761,7 @@ export default class Connection {
     this._webCodecsDecoder = undefined;
     this._videoDecoder?.close();
     this._videoDecoder = undefined;
+    this._pendingOgvFrames = [];
     globals.resetNativeVideoState();
     if (typeof document !== "undefined") {
       const el = document.getElementById("remote-cursor");
@@ -961,16 +968,56 @@ export default class Connection {
     this._ws?.sendMessage({ misc });
   }
 
+  private _decodeOgvBatch(dec: any, rawFrames: Uint8Array[], sendAck: boolean) {
+    let i = 0;
+    const n = rawFrames.length;
+    if (n === 0) {
+      if (sendAck) this.sendVideoReceived();
+      return;
+    }
+    for (let k = 0; k < n; k++) {
+      const buf = rawFrames[k];
+      const t0 = performance.now();
+      dec.processFrame(buf.slice(0).buffer, (ok: any) => {
+        i++;
+        if (sendAck && i == n) this.sendVideoReceived();
+        if (ok && dec.frameBuffer && n == i) {
+          this._fpsCount += 1;
+          const fb = dec.frameBuffer;
+          const w = fb?.format?.displayWidth || fb?.format?.width || 0;
+          const h = fb?.format?.displayHeight || fb?.format?.height || 0;
+          if (w > 0 && h > 0) {
+            this._videoWidth = w;
+            this._videoHeight = h;
+          }
+          this.draw(fb);
+          const dt = performance.now() - t0;
+          if (dt >= 0 && dt < 5000) {
+            this._frameTimeSumMs += dt;
+            this._frameTimeCount += 1;
+          }
+        }
+      });
+    }
+  }
+
   private _ensureOgvDecoder() {
     if (this._videoDecoder || this._ogvLoading) return;
     this._ogvLoading = true;
     loadVp9((decoder: any) => {
       this._ogvLoading = false;
       if (this._closed) {
+        this._pendingOgvFrames = [];
         try { decoder?.close(); } catch {}
         return;
       }
       this._videoDecoder = decoder;
+      if (this._pendingOgvFrames.length > 0) {
+        const queued = this._pendingOgvFrames.splice(0, this._pendingOgvFrames.length);
+        this._decodeOgvBatch(decoder, queued, false);
+      } else if (this._firstFrame && this._videoWidth === 0) {
+        this.refresh();
+      }
     });
   }
 
@@ -1056,37 +1103,30 @@ export default class Connection {
       this._activeCodecName = "VP9 (WASM)";
       const dec = this._videoDecoder;
       if (!dec) {
+        // Always ACK immediately so the remote peer's video_ack_required gate never stalls for 3s
+        // while ogv.js finishes async WASM startup, and buffer the initial keyframe for instant decode.
+        this.sendVideoReceived();
+        for (let k = 0; k < frames.length; k++) {
+          const f = frames[k];
+          if (!f.data || f.data.length === 0) continue;
+          if (detectKeyframe("vp9", f.data, f.key)) {
+            this._pendingOgvFrames = [f.data.slice(0)];
+          } else if (this._pendingOgvFrames.length > 0 && this._pendingOgvFrames.length < 4) {
+            this._pendingOgvFrames.push(f.data.slice(0));
+          }
+        }
         this._ensureOgvDecoder();
         return;
       }
-      let i = 0;
-      const n = frames.length;
-      for (let k = 0; k < n; k++) {
-        const f = frames[k];
-        const t0 = performance.now();
-        dec.processFrame(f.data.slice(0).buffer, (ok: any) => {
-          i++;
-          if (i == n) this.sendVideoReceived();
-          if (ok && dec.frameBuffer && n == i) {
-            this._fpsCount += 1;
-            const fb = dec.frameBuffer;
-            const w = fb?.format?.displayWidth || fb?.format?.width || 0;
-            const h = fb?.format?.displayHeight || fb?.format?.height || 0;
-            if (w > 0 && h > 0) {
-              this._videoWidth = w;
-              this._videoHeight = h;
-            }
-            this.draw(fb);
-            const dt = performance.now() - t0;
-            if (dt >= 0 && dt < 5000) {
-              this._frameTimeSumMs += dt;
-              this._frameTimeCount += 1;
-            }
-          }
-        });
+      const rawFrames: Uint8Array[] = [];
+      for (let k = 0; k < frames.length; k++) {
+        const d = frames[k].data;
+        if (d && d.length > 0) rawFrames.push(d);
       }
+      this._decodeOgvBatch(dec, rawFrames, true);
     } else {
-      // Peer sent non-VP9 frame after WebCodecs was unavailable/disabled -> negotiate downgrade to VP9
+      // Peer sent non-VP9 frame after WebCodecs was unavailable/disabled -> ACK & negotiate downgrade to VP9
+      this.sendVideoReceived();
       this._handleWebCodecsFallback(codecKind);
     }
   }
@@ -1099,6 +1139,17 @@ export default class Connection {
     }
     this.msgbox("success", "Successful", "Connected, waiting for image...");
     globals.pushEvent("peer_info", pi);
+    // Enable keyboard capture immediately after auth when no local text input is focused
+    // so early keystrokes are not dropped while waiting for an extra canvas focus cycle.
+    if (!this.isViewOnly() && typeof document !== "undefined" && document.hasFocus()) {
+      const active = document.activeElement as HTMLElement | null;
+      const isTextField =
+        active &&
+        (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable);
+      if (!isTextField) {
+        this._keyboardCaptureActive = true;
+      }
+    }
     const p = this.shouldAutoLogin();
     if (p) this.inputOsPassword(p);
     const username = this.getOption("info")?.username;
@@ -1464,6 +1515,7 @@ export default class Connection {
     this._videoDecoder?.close();
     this._videoDecoder = undefined;
     this._ogvLoading = false;
+    this._pendingOgvFrames = [];
 
     const wcCaps = getCachedWebCodecsCapabilities();
     if (wcCaps?.available && !this._webCodecsDisabled) {

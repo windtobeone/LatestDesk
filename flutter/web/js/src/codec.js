@@ -21,22 +21,66 @@
 */
 import { simd } from "wasm-feature-detect";
 
+let cachedCodecClassPromise = null;
+let prewarmedDecoder = null;
+let prewarmInFlight = false;
+
+function getVp9CodecClass() {
+  if (cachedCodecClassPromise) return cachedCodecClassPromise;
+  cachedCodecClassPromise = (async () => {
+    const isSIMD = await simd();
+    const canThread =
+      typeof SharedArrayBuffer !== "undefined" &&
+      Boolean(typeof self !== "undefined" && self.crossOriginIsolated);
+    return new Promise((resolve, reject) => {
+      try {
+        window.OGVLoader.loadClass(
+          isSIMD ? "OGVDecoderVideoVP9SIMDW" : "OGVDecoderVideoVP9W",
+          (videoCodecClass) => {
+            window.videoCodecClass = videoCodecClass;
+            resolve(videoCodecClass);
+          },
+          { worker: true, threading: canThread }
+        );
+      } catch (err) {
+        cachedCodecClassPromise = null;
+        reject(err);
+      }
+    });
+  })();
+  return cachedCodecClassPromise;
+}
+
+export function prewarmVp9Decoder() {
+  if (prewarmedDecoder || prewarmInFlight) return;
+  prewarmInFlight = true;
+  getVp9CodecClass()
+    .then((videoCodecClass) => videoCodecClass({ videoFormat: {} }))
+    .then((decoder) => {
+      decoder.init(() => {
+        prewarmedDecoder = decoder;
+        prewarmInFlight = false;
+      });
+    })
+    .catch(() => {
+      prewarmInFlight = false;
+    });
+}
+
 export async function loadVp9(callback) {
-  // Multithreading is used only if `options.threading` is true.
-  // This requires browser support for the new `SharedArrayBuffer` and `Atomics` APIs,
-  // currently available in Firefox and Chrome with experimental flags enabled.
-  // 所有主流浏览器均默认于2018年1月5日禁用SharedArrayBuffer
-  const isSIMD = await simd();
-  window.OGVLoader.loadClass(
-    isSIMD ? "OGVDecoderVideoVP9SIMDW" : "OGVDecoderVideoVP9W",
-    (videoCodecClass) => {
-      window.videoCodecClass = videoCodecClass;
-      videoCodecClass({ videoFormat: {} }).then((decoder) => {
-        decoder.init(() => {
-          callback(decoder);
-        })
-      })
-    },
-    { worker: true, threading: true }
-  );
+  if (prewarmedDecoder) {
+    const ready = prewarmedDecoder;
+    prewarmedDecoder = null;
+    callback(ready);
+    return;
+  }
+  try {
+    const videoCodecClass = await getVp9CodecClass();
+    const decoder = await videoCodecClass({ videoFormat: {} });
+    decoder.init(() => {
+      callback(decoder);
+    });
+  } catch (err) {
+    console.error("[codec.js] Failed to initialize VP9 WASM decoder:", err);
+  }
 }

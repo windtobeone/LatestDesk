@@ -195,11 +195,27 @@ export class FragmentReassembler {
   }
 }
 
+function isPrivateLanHostname(hostname: string): boolean {
+  const h = (hostname || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!h || h === "localhost" || h === "127.0.0.1" || h === "::1") return true;
+  if (/^10\./.test(h) || /^192\.168\./.test(h)) return true;
+  const m172 = /^172\.(\d{1,3})\./.exec(h);
+  if (m172) {
+    const second = parseInt(m172[1], 10);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
 function parseIceServersFromConfig(): RTCIceServer[] {
   const servers: RTCIceServer[] = [];
   let hasStun = false;
   const raw = getEffectiveOption("ice-servers") || getEffectiveOption("turn-servers") || "";
   if (raw) {
+    const trimmedRaw = raw.trim().toLowerCase();
+    if (trimmedRaw === "none" || trimmedRaw === "[]") {
+      return [];
+    }
     for (const entry of raw.split(",")) {
       const url = entry.trim();
       if (!url) continue;
@@ -227,7 +243,12 @@ function parseIceServersFromConfig(): RTCIceServer[] {
     }
   }
   if (!hasStun) {
-    servers.unshift({ urls: DEFAULT_STUN_URLS });
+    // Pure LAN / private-IP deployments gather host candidates directly in <10ms
+    // without stalling on unreachable external STUN servers.
+    const pageHost = typeof window !== "undefined" ? window.location?.hostname || "" : "";
+    if (!isPrivateLanHostname(pageHost)) {
+      servers.unshift({ urls: DEFAULT_STUN_URLS });
+    }
   }
   return servers;
 }
