@@ -181,6 +181,7 @@ export default class Connection {
       await this._start(id, 0);
     } catch (e: any) {
       if (this._closed) return;
+      this.close();
       this.msgbox(
         "error",
         "Connection Error",
