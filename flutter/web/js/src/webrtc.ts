@@ -477,6 +477,49 @@ export default class WebRtcSocket {
     }
   }
 
+  private _prevStatsSent: number = 0;
+  private _prevStatsDiscarded: number = 0;
+  private _hasPrevLossStats: boolean = false;
+
+  async getPacketLossRate(): Promise<number | null> {
+    if (!this._pc || typeof this._pc.getStats !== "function") {
+      return null;
+    }
+    try {
+      const stats = await this._pc.getStats();
+      let activePair: any = null;
+      stats.forEach((report: any) => {
+        if (
+          report.type === "candidate-pair" &&
+          (report.nominated || report.state === "succeeded")
+        ) {
+          activePair = report;
+        }
+      });
+      if (!activePair) return null;
+      const sent = typeof activePair.packetsSent === "number" ? activePair.packetsSent : null;
+      const discarded =
+        typeof activePair.packetsDiscardedOnSend === "number"
+          ? activePair.packetsDiscardedOnSend
+          : 0;
+      if (sent === null) return null;
+      let rate = 0;
+      if (this._hasPrevLossStats) {
+        const dSent = Math.max(0, sent - this._prevStatsSent);
+        const dLost = Math.max(0, discarded - this._prevStatsDiscarded);
+        if (dSent > 0) {
+          rate = Math.min(100, (dLost * 100) / dSent);
+        }
+      }
+      this._prevStatsSent = sent;
+      this._prevStatsDiscarded = discarded;
+      this._hasPrevLossStats = true;
+      return rate;
+    } catch {
+      return null;
+    }
+  }
+
   private _handleDcMessage(raw: any) {
     if (!(raw instanceof ArrayBuffer)) return;
     this.bytesReceived += raw.byteLength;

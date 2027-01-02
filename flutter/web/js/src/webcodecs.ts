@@ -196,13 +196,14 @@ export class WebCodecsVideoDecoder {
   private _errorCount: number = 0;
   private _lastKeyRequestTs: number = 0;
   private _timestampCounter: number = 0;
+  private _submitTimes: Map<number, number> = new Map();
   private _closed: boolean = false;
-  private _onFrame: (frame: any, codec: VideoCodecKind) => void;
+  private _onFrame: (frame: any, codec: VideoCodecKind, decodeMs?: number) => void;
   private _onNeedKeyFrame: () => void;
   private _onFatalFallback: (codec: VideoCodecKind) => void;
 
   constructor(
-    onFrame: (frame: any, codec: VideoCodecKind) => void,
+    onFrame: (frame: any, codec: VideoCodecKind, decodeMs?: number) => void,
     onNeedKeyFrame: () => void,
     onFatalFallback: (codec: VideoCodecKind) => void
   ) {
@@ -242,8 +243,20 @@ export class WebCodecsVideoDecoder {
             return;
           }
           this._errorCount = 0;
+          let decodeMs: number | undefined;
+          const frameTs = typeof videoFrame?.timestamp === "number" ? videoFrame.timestamp : undefined;
+          if (frameTs !== undefined) {
+            const submittedAt = this._submitTimes.get(frameTs);
+            if (submittedAt !== undefined) {
+              this._submitTimes.delete(frameTs);
+              const dt = performance.now() - submittedAt;
+              if (dt >= 0 && dt < 5000) {
+                decodeMs = dt;
+              }
+            }
+          }
           try {
-            this._onFrame(videoFrame, targetCodec);
+            this._onFrame(videoFrame, targetCodec, decodeMs);
           } finally {
             try {
               videoFrame.close();
@@ -323,6 +336,11 @@ export class WebCodecsVideoDecoder {
         typeof timestampUs === "number" && timestampUs > 0
           ? timestampUs
           : (this._timestampCounter += 16667);
+      if (this._submitTimes.size >= 64) {
+        const oldest = this._submitTimes.keys().next().value;
+        if (oldest !== undefined) this._submitTimes.delete(oldest);
+      }
+      this._submitTimes.set(ts, performance.now());
       const chunk = new EVC({
         type: isKey ? "key" : "delta",
         timestamp: ts,
@@ -344,6 +362,7 @@ export class WebCodecsVideoDecoder {
   }
 
   private _disposeDecoder() {
+    this._submitTimes.clear();
     if (this._decoder) {
       try {
         if (this._decoder.state !== "closed") {

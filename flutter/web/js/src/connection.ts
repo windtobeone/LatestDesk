@@ -69,6 +69,11 @@ export default class Connection {
   osPassword?: string;
   _closed: boolean = false;
   _fpsCount: number = 0;
+  _frameTimeSumMs: number = 0;
+  _frameTimeCount: number = 0;
+  _videoWidth: number = 0;
+  _videoHeight: number = 0;
+  _lastLossRate: number | null = null;
   _bytesReceived: number = 0;
   _lastDelay: number = 0;
   _targetBitrate: number = 0;
@@ -782,18 +787,48 @@ export default class Connection {
       const fpsStr = isTerminal
         ? JSON.stringify({ "0": "-" })
         : JSON.stringify({ "0": fps.toString() });
-      
+
+      const frameMsStr =
+        !isTerminal && this._frameTimeCount > 0
+          ? (this._frameTimeSumMs / this._frameTimeCount).toFixed(1)
+          : "";
+      const lossRateStr =
+        this._lastLossRate !== null && Number.isFinite(this._lastLossRate)
+          ? this._lastLossRate.toFixed(1)
+          : "";
+      const resolutionStr =
+        !isTerminal && this._videoWidth > 0 && this._videoHeight > 0
+          ? `${this._videoWidth}x${this._videoHeight}`
+          : "";
+
       globals.pushEvent("update_quality_status", {
         speed: speedStr,
         fps: fpsStr,
         delay: this._lastDelay ? `${this._lastDelay}` : "0",
         target_bitrate: this._targetBitrate ? `${this._targetBitrate}` : "-",
         codec_format: this._activeCodecName,
-        chroma: "4:2:0"
+        chroma: "4:2:0",
+        frame_ms: frameMsStr,
+        loss_rate: lossRateStr,
+        resolution: resolutionStr,
       });
-      
+
       this._bytesReceived = 0;
       this._fpsCount = 0;
+      this._frameTimeSumMs = 0;
+      this._frameTimeCount = 0;
+
+      // Refresh WebRTC transport packet-loss stats asynchronously for next tick
+      if (this._ws && typeof this._ws.getPacketLossRate === "function") {
+        this._ws
+          .getPacketLossRate()
+          .then((rate: number | null) => {
+            if (!this._closed) this._lastLossRate = rate;
+          })
+          .catch(() => {});
+      } else {
+        this._lastLossRate = null;
+      }
     }, 1000);
   }
 
@@ -1026,12 +1061,25 @@ export default class Connection {
       const n = frames.length;
       for (let k = 0; k < n; k++) {
         const f = frames[k];
+        const t0 = performance.now();
         dec.processFrame(f.data.slice(0).buffer, (ok: any) => {
           i++;
           if (i == n) this.sendVideoReceived();
           if (ok && dec.frameBuffer && n == i) {
             this._fpsCount += 1;
-            this.draw(dec.frameBuffer);
+            const fb = dec.frameBuffer;
+            const w = fb?.format?.displayWidth || fb?.format?.width || 0;
+            const h = fb?.format?.displayHeight || fb?.format?.height || 0;
+            if (w > 0 && h > 0) {
+              this._videoWidth = w;
+              this._videoHeight = h;
+            }
+            this.draw(fb);
+            const dt = performance.now() - t0;
+            if (dt >= 0 && dt < 5000) {
+              this._frameTimeSumMs += dt;
+              this._frameTimeCount += 1;
+            }
           }
         });
       }
@@ -1418,9 +1466,21 @@ export default class Connection {
     const wcCaps = getCachedWebCodecsCapabilities();
     if (wcCaps?.available && !this._webCodecsDisabled) {
       this._webCodecsDecoder = new WebCodecsVideoDecoder(
-        (videoFrame: any) => {
+        (videoFrame: any, _codec: VideoCodecKind, decodeMs?: number) => {
+          const drawStart = performance.now();
           this._fpsCount += 1;
+          const w = videoFrame?.displayWidth || videoFrame?.codedWidth || 0;
+          const h = videoFrame?.displayHeight || videoFrame?.codedHeight || 0;
+          if (w > 0 && h > 0) {
+            this._videoWidth = w;
+            this._videoHeight = h;
+          }
           globals.drawVideoFrame(videoFrame);
+          const totalMs = (decodeMs ?? 0) + (performance.now() - drawStart);
+          if (totalMs >= 0 && totalMs < 5000) {
+            this._frameTimeSumMs += totalMs;
+            this._frameTimeCount += 1;
+          }
         },
         () => this.refresh(),
         (failedCodec: VideoCodecKind) => this._handleWebCodecsFallback(failedCodec)
