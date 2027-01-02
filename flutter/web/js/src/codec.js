@@ -72,6 +72,8 @@ export async function loadVp9(callback) {
     const ready = prewarmedDecoder;
     prewarmedDecoder = null;
     callback(ready);
+    // Replenish a fresh standby VP9 WASM decoder in the background for the next connect/reconnect
+    setTimeout(() => prewarmVp9Decoder(), 50);
     return;
   }
   try {
@@ -82,5 +84,6 @@ export async function loadVp9(callback) {
     });
   } catch (err) {
     console.error("[codec.js] Failed to initialize VP9 WASM decoder:", err);
+    callback(null);
   }
 }

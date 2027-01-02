@@ -73,12 +73,18 @@ export function pushEvent(name, payload) {
   payload = jsonfyForDart(payload);
   payload.name = name;
   onGlobalEvent(JSON.stringify(payload));
+  if (name === "peer_info" && hasDrawnAnyFrame && nativeCanvasActive) {
+    scheduleStaticDesktopSyncGuards();
+  }
 }
 
 const EMPTY_RGBA = new Uint8Array(0);
 let nativeCanvasActive = false;
-let firstNativeFrameNotified = false;
+let nativeNotifyCount = 0;
+let lastNativeNotifyTs = 0;
 let hasPendingNativeFrame = false;
+let hasDrawnAnyFrame = false;
+let pendingNotifyTimers = [];
 let nativeVideoHost = null;
 let canvas2d = null;
 let ctx2d = null;
@@ -133,6 +139,14 @@ function ensureCanvas2d(width, height) {
   return canvas2d;
 }
 
+function isGlContextHealthy() {
+  if (!canvasGl || !yuvCanvas) return false;
+  if (gl && typeof gl.isContextLost === "function" && gl.isContextLost()) {
+    return false;
+  }
+  return true;
+}
+
 function initGlCanvas(width, height) {
   if (typeof document === "undefined") return;
   if (!YUVCanvas.WebGLFrameSink.isAvailable()) {
@@ -142,6 +156,13 @@ function initGlCanvas(width, height) {
     return;
   }
   const host = ensureNativeVideoHost();
+  if (isGlContextHealthy()) {
+    if (host && canvasGl.parentNode !== host) {
+      host.appendChild(canvasGl);
+    }
+    canvas = canvasGl;
+    return;
+  }
   if (canvasGl && canvasGl.parentNode) {
     canvasGl.parentNode.removeChild(canvasGl);
   }
@@ -151,6 +172,11 @@ function initGlCanvas(width, height) {
     canvasGl.width = width;
     canvasGl.height = height;
   }
+  canvasGl.addEventListener("webglcontextlost", (e) => {
+    e.preventDefault();
+    yuvCanvas = null;
+    gl = null;
+  });
   if (host) host.appendChild(canvasGl);
   yuvCanvas = YUVCanvas.attach(canvasGl, { webGL: true });
   gl = canvasGl.getContext("webgl") || canvasGl.getContext("experimental-webgl");
@@ -176,7 +202,8 @@ function syncDisplayDimensions(displayWidth, displayHeight) {
   if (displayWidth !== lastWidth || displayHeight !== lastHeight) {
     lastWidth = displayWidth;
     lastHeight = displayHeight;
-    firstNativeFrameNotified = false;
+    nativeNotifyCount = 0;
+    lastNativeNotifyTs = 0;
     const displays = [{
       width: displayWidth,
       height: displayHeight,
@@ -190,38 +217,76 @@ function syncDisplayDimensions(displayWidth, displayHeight) {
   return false;
 }
 
-function notifyNativeFrameReadyIfNeeded() {
-  if (!firstNativeFrameNotified && typeof onRgba === "function") {
-    firstNativeFrameNotified = true;
+function clearPendingNotifyTimers() {
+  if (pendingNotifyTimers.length === 0) return;
+  for (let i = 0; i < pendingNotifyTimers.length; i++) {
+    clearTimeout(pendingNotifyTimers[i]);
+  }
+  pendingNotifyTimers = [];
+}
+
+function scheduleStaticDesktopSyncGuards() {
+  clearPendingNotifyTimers();
+  const delays = [60, 200, 600];
+  for (let i = 0; i < delays.length; i++) {
+    const t = setTimeout(() => {
+      if (nativeCanvasActive && hasDrawnAnyFrame) {
+        notifyNativeFrameReadyIfNeeded(true);
+      }
+    }, delays[i]);
+    pendingNotifyTimers.push(t);
+  }
+}
+
+function notifyNativeFrameReadyIfNeeded(force = false) {
+  if (typeof onRgba !== "function") return;
+  const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+  // Never rely on a fragile one-shot flag: emit on the first 10 frames and throttled every 250ms
+  // thereafter (in Dart, EMPTY_RGBA is a 2-boolean no-op once waitForFirstImage is cleared) so an
+  // async handlePeerInfo() await can never permanently lock emptyOverlay() over the remote canvas.
+  if (force || nativeNotifyCount < 10 || now - lastNativeNotifyTs >= 250) {
+    nativeNotifyCount += 1;
+    lastNativeNotifyTs = now;
     onRgba(0, EMPTY_RGBA);
+    // If frame #1 arrived before Dart's async handlePeerInfo() resumed and set waitForFirstImage=true
+    // on a completely static remote desktop, guarded follow-ups clear waitForFirstImage automatically.
+    if (!force && nativeNotifyCount <= 2) {
+      scheduleStaticDesktopSyncGuards();
+    }
   }
 }
 
 function schedulePendingNativeFrameNotify() {
-  if (!hasPendingNativeFrame || !nativeCanvasActive) return;
+  if ((!hasPendingNativeFrame && !hasDrawnAnyFrame) || !nativeCanvasActive) return;
   hasPendingNativeFrame = false;
+  const fire = () => {
+    if (nativeCanvasActive && hasDrawnAnyFrame) {
+      notifyNativeFrameReadyIfNeeded(true);
+    }
+  };
   if (typeof requestAnimationFrame === "function") {
-    requestAnimationFrame(() => {
-      if (nativeCanvasActive) {
-        notifyNativeFrameReadyIfNeeded();
-      }
-    });
+    requestAnimationFrame(fire);
   } else {
-    setTimeout(() => {
-      if (nativeCanvasActive) {
-        notifyNativeFrameReadyIfNeeded();
-      }
-    }, 0);
+    setTimeout(fire, 0);
   }
+  scheduleStaticDesktopSyncGuards();
 }
 
 export function resetNativeVideoState() {
   lastWidth = 0;
   lastHeight = 0;
-  firstNativeFrameNotified = false;
+  nativeNotifyCount = 0;
+  lastNativeNotifyTs = 0;
   hasPendingNativeFrame = false;
+  hasDrawnAnyFrame = false;
+  clearPendingNotifyTimers();
   if (ctx2d && canvas2d && canvas2d.width > 0 && canvas2d.height > 0) {
     ctx2d.clearRect(0, 0, canvas2d.width, canvas2d.height);
+  }
+  if (yuvCanvas && typeof yuvCanvas.clear === "function") {
+    try {
+      yuvCanvas.clear();
+    } catch {}
   }
 }
 
@@ -244,13 +309,15 @@ if (typeof window !== "undefined") {
       nativeVideoHost.appendChild(canvasGl);
     }
     nativeCanvasActive = true;
-    firstNativeFrameNotified = false;
+    nativeNotifyCount = 0;
+    lastNativeNotifyTs = 0;
     schedulePendingNativeFrameNotify();
   };
   window.setNativeCanvasActive = (active) => {
     nativeCanvasActive = Boolean(active);
     if (nativeCanvasActive) {
-      firstNativeFrameNotified = false;
+      nativeNotifyCount = 0;
+      lastNativeNotifyTs = 0;
       schedulePendingNativeFrameNotify();
     }
   };
@@ -279,6 +346,7 @@ export function drawVideoFrame(videoFrame) {
   if (shouldUseNativeCanvasFastPath()) {
     showActiveCanvas("2d");
     ctx2d.drawImage(videoFrame, 0, 0, displayWidth, displayHeight);
+    hasDrawnAnyFrame = true;
     if (nativeCanvasActive) {
       hasPendingNativeFrame = false;
       notifyNativeFrameReadyIfNeeded();
@@ -301,14 +369,7 @@ export function drawVideoFrame(videoFrame) {
 export function draw(frame) {
   const displayWidth = frame.format.displayWidth;
   const displayHeight = frame.format.displayHeight;
-  const resized = syncDisplayDimensions(displayWidth, displayHeight);
-  if (resized && YUVCanvas.WebGLFrameSink.isAvailable()) {
-    try {
-      initGlCanvas(displayWidth, displayHeight);
-    } catch (e) {
-      console.error("[globals.js] Error re-initializing WebGL FrameSink:", e);
-    }
-  }
+  syncDisplayDimensions(displayWidth, displayHeight);
 
   if (yuvWorker) {
     // frame's (y/u/v).bytes already detached, can not transferrable any more.
@@ -316,8 +377,12 @@ export function draw(frame) {
     return;
   }
 
-  if (!yuvCanvas || !canvasGl) {
-    initGlCanvas(displayWidth, displayHeight);
+  if (!isGlContextHealthy()) {
+    try {
+      initGlCanvas(displayWidth, displayHeight);
+    } catch (e) {
+      console.error("[globals.js] Error initializing WebGL FrameSink:", e);
+    }
   }
   if (!yuvCanvas || !canvasGl) return;
 
@@ -325,6 +390,7 @@ export function draw(frame) {
   if (shouldUseNativeCanvasFastPath()) {
     showActiveCanvas("gl");
     yuvCanvas.drawFrame(frame);
+    hasDrawnAnyFrame = true;
     if (nativeCanvasActive) {
       hasPendingNativeFrame = false;
       notifyNativeFrameReadyIfNeeded();
